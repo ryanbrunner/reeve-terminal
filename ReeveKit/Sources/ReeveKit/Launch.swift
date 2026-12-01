@@ -48,15 +48,18 @@ public enum Launch {
     /// The card's model and effort come along on a resume too, so a card woken
     /// after a restart keeps them. A prompt goes in either way: a resumed
     /// session takes it as its next turn.
+    /// With `gloss`, the command for a Gloss Reeve can host, a card started in
+    /// Design is told, every time it starts, to take feedback through Gloss.
     /// `extra` comes after the card's own flags and before the prompt: a
     /// steward's tool restriction and brief (`Steward.arguments`).
-    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil, extra: [String] = []) -> [String] {
+    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil, gloss: String? = nil, extra: [String] = []) -> [String] {
         var args = card.hasConversation
             ? ["--resume", card.sessionId.uuidString.lowercased()]
             : ["--session-id", card.sessionId.uuidString.lowercased()]
         args += ["--settings", hookSettings(reviewsDir: reviewsDir)]
         if let model = card.model { args += ["--model", model] }
         if let effort = card.effort { args += ["--effort", effort] }
+        if let gloss, card.startMode == .design { args += ["--append-system-prompt", Gloss.designFeedback(gloss: gloss)] }
         // Only a fresh session: a resumed one is wherever the person left it,
         // and plan mode again would undo an approved plan.
         if let mode = card.startMode, !card.hasConversation {

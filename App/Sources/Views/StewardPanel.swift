@@ -1,7 +1,7 @@
 import ReeveKit
 import SwiftUI
 
-/// A steward opened over the board: the line above its terminal, naming its
+/// A steward opened in place of the board: the bar above its terminal, naming its
 /// lane and saying what it is doing or needs.
 struct StewardHeader: View {
     @EnvironmentObject var board: Board
@@ -12,6 +12,18 @@ struct StewardHeader: View {
         let reading = board.stewardReading(lane)
         let paused = lane.managed?.paused == true
         HStack(spacing: 10) {
+            Button {
+                board.dismissOpenCard()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                    Text("Board").font(.geist(13, .medium))
+                    Text("⌘B").font(.mono(11)).foregroundStyle(Theme.muted)
+                }
+                .foregroundStyle(Theme.textSoft)
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .help("Back to the board (⌘B). The steward keeps running.")
             Text("◆").font(.system(size: 10)).foregroundStyle(Theme.sky500)
             Text(lane.name)
                 .font(.geist(13, .medium))
@@ -29,17 +41,9 @@ struct StewardHeader: View {
                 .buttonStyle(SecondaryButtonStyle(height: 24))
                 .help(paused ? "Let the steward file and start cards again, and tell it what happened meanwhile"
                     : "Its cards keep running, but it files and starts nothing until you resume it")
-            Button {
-                board.dismissOpenCard()
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.muted)
-            .help("Back to the board (⌘B). The steward keeps running.")
         }
         .padding(.horizontal, 14)
-        .frame(height: 36)
+        .frame(height: 42)
         .background(Theme.panel)
         .overlay(alignment: .bottom) {
             ZStack(alignment: .bottom) {

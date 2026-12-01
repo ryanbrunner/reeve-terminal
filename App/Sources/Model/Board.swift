@@ -20,6 +20,9 @@ final class Board: ObservableObject {
     /// The managed lane sheet, while it is up: a new lane, handing one to
     /// Reeve, or changing one's brief.
     @Published var laneSheet: LaneSheet?
+    /// Work that starts itself on a cron schedule, each with its runs.
+    @Published private(set) var schedules: [Schedule] = []
+    @Published var showingSchedules = false
     /// The swimlanes, top to bottom. Never empty.
     @Published private(set) var lanes: [Lane] = [Lane.starter()]
     /// The folders a new card can start in.
@@ -29,16 +32,21 @@ final class Board: ObservableObject {
     @Published var pickedRepoId: UUID? {
         didSet { Preferences.store.set(pickedRepoId?.uuidString, forKey: "newCardRepo") }
     }
-    /// The card open over the board, if any.
+    /// The open card, in place of the board, if any.
     @Published var selectedId: UUID?
+    /// The card just gone back from, ringed on the board for a moment so
+    /// going back lands where you left.
+    @Published private(set) var cameBackFrom: UUID?
     /// Cards whose terminal has a live `claude` in it.
     @Published private(set) var live: Set<UUID> = []
     /// Cards Claude is working out the column of right now.
     @Published private(set) var classifying: Set<UUID> = []
     /// Why the last classification of a card failed, until the next one works.
     @Published private(set) var classifyErrors: [UUID: String] = [:]
-    /// What `claude` last set as each terminal's title.
-    @Published private(set) var terminalTitles: [UUID: String] = [:]
+    /// What `claude` last set as each terminal's title. Published by hand,
+    /// only when more than its spinner changes: that turns many times a
+    /// second while Claude works, and would redraw everything watching the board.
+    private(set) var terminalTitles: [UUID: String] = [:]
     /// Which tab each open card shows. Every card starts on its terminal.
     @Published private(set) var tabs: [UUID: CardTab] = [:]
     /// Cards with a plan nobody has looked at in the Plan tab yet.
@@ -84,6 +92,8 @@ final class Board: ObservableObject {
 
     let terminals = Terminals()
     let previews = Previews()
+    /// Each card's Design tab: the design on show, in a Gloss session of its own.
+    let designViews = Previews(sessionName: Gloss.designSession)
     /// The field above the board that runs a request through `reeve`.
     let commandBar = CommandBarRunner()
     /// Claude Code is showing a dialog on these cards — a permission prompt,
@@ -129,6 +139,10 @@ final class Board: ObservableObject {
     /// read it. Not the card's: only a dialog makes a card wait on a person.
     /// VIBES MODE answers it, as it would have been answered in the terminal.
     private var leftQuestions: [UUID: String] = [:]
+    /// Stopped cards read as done: by the classifier, or by Claude replying
+    /// "Nothing left to do." as VIBES MODE asks. VIBES MODE closes them, if
+    /// nothing in them changed, rather than push them on.
+    private var leftDone: Set<UUID> = []
     /// What VIBES MODE last typed into each card, so its prompt is told apart
     /// from a person's when the hook reports it.
     private var vibesPrompts: [UUID: String] = [:]
@@ -143,6 +157,9 @@ final class Board: ObservableObject {
     /// The turn each lane card last told its steward about, so a turn sorted
     /// twice is heard once.
     private var toldTurns: [UUID: Int] = [:]
+    /// Looks for schedules that have come due, from once the shell
+    /// environment is in.
+    private var scheduleTimer: Timer?
     private let dataDir: URL
     /// Where the board lives, which the command bar's `reeve` is pointed at.
     var dataDirectory: URL { dataDir }
@@ -203,6 +220,7 @@ final class Board: ObservableObject {
             // What stewards were told before a quit, they hear now.
             for lane in self.lanes where lane.managed != nil { self.deliverInbox(lane.id) }
             self.watchStewards()
+            self.startSchedules()
         }
     }
 
@@ -341,11 +359,12 @@ final class Board: ObservableObject {
     /// its steward.
     @discardableResult
     func createCard(cwd: String, title: String, prompt: String?, mode: StartMode?, model: String?, effort: String?,
-                    vibes: Bool = false, lane: UUID? = nil, open: Bool, inFolder: Bool,
+                    vibes: Bool = false, lane: UUID? = nil, open: Bool, inFolder: Bool, scheduleId: UUID? = nil,
                     madeBy: UUID? = nil, proposed: Bool = false) async throws -> Card {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var card = Card(title: title, cwd: cwd, stage: .backlog)
         card.vibes = vibes ? true : nil
+        card.scheduleId = scheduleId
         card.laneId = lanes.contains { $0.id == lane } ? lane : nil
         card.model = model
         card.effort = effort
@@ -364,20 +383,24 @@ final class Board: ObservableObject {
         }
         let start = startingMode(mode, vibes: vibes)
         card.stage = start.stage
-        card.startMode = start
-        if let made = try await makeWorktree(for: card.id, in: cwd, inFolder: inFolder) {
-            card.cwd = made.cwd
-            card.repoPath = made.repo
-            card.worktreePath = made.path
-            card.branch = made.branch
-            card.baseCommit = made.base
-        }
+        // On the board straight away, making its worktree, and started once
+        // git is done. A card git can't make one for goes again.
+        card.queued = true
+        launching.insert(card.id)
+        defer { launching.remove(card.id) }
         cards.append(card)
         if open { selectedId = card.id }
         save()
+        do {
+            try await makeWorktreeAndBegin(card.id, start: start, inFolder: inFolder) { _ in prompt }
+        } catch {
+            cards.removeAll { $0.id == card.id }
+            if selectedId == card.id { selectedId = nil }
+            save()
+            throw error
+        }
         landedInLane(card)
-        begin(card.id, prompt: prompt)
-        return card
+        return self.card(card.id) ?? card
     }
 
     /// VIBES MODE flies over Planning unless its options say otherwise. A
@@ -418,7 +441,16 @@ final class Board: ObservableObject {
         if let refusal = startRefusal(id) { throw refusal }
         launching.insert(id)
         defer { launching.remove(id) }
-        let start = startingMode(mode, vibes: card.vibes == true)
+        try await makeWorktreeAndBegin(id, start: startingMode(mode, vibes: card.vibes == true), inFolder: inFolder) { card in
+            card.brief ?? (card.title.isEmpty ? nil : card.title)
+        }
+    }
+
+    /// Makes a queued card its worktree from HEAD as it is now, then takes it
+    /// off the queue and starts its session in `start`, on what `prompt` says
+    /// for it. The caller marks it `launching` while this runs.
+    private func makeWorktreeAndBegin(_ id: UUID, start: StartMode, inFolder: Bool, prompt: (Card) -> String?) async throws {
+        guard let card = card(id) else { return }
         let made = try await makeWorktree(for: id, in: card.cwd, inFolder: inFolder)
         // Closed while git was busy: the worktree has nobody to go to.
         guard let card = self.card(id), card.queued == true else {
@@ -439,9 +471,9 @@ final class Board: ObservableObject {
             card.startMode = start
             if card.stage == .backlog { card.stage = start.stage }
         }
-        let prompt = card.brief ?? (card.title.isEmpty ? nil : card.title)
+        let told = prompt(card)
         update(id) { $0.brief = nil }
-        begin(id, prompt: prompt)
+        begin(id, prompt: told)
     }
 
     /// `launch`, from the board, asking about the folder if git says no.
@@ -457,6 +489,7 @@ final class Board: ObservableObject {
         selectedId = id
         // A steward left for one of its cards hears what it missed.
         if let leaving, leaving != id, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
+        cameBackFrom = nil
         refreshPullRequest(id)
         // What it waits on may have merged since the board last asked.
         if let blocker = blocker(of: id) { refreshPullRequest(blocker.id) }
@@ -472,6 +505,12 @@ final class Board: ObservableObject {
     /// Back to the board. The card's session keeps running.
     func dismissOpenCard() {
         let leaving = selectedId
+        if let id = selectedId {
+            cameBackFrom = id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                if self?.cameBackFrom == id { self?.cameBackFrom = nil }
+            }
+        }
         selectedId = nil
         save()
         if let leaving, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
@@ -549,16 +588,45 @@ final class Board: ObservableObject {
         if preview.isRunning { preview.navigate(url) } else { preview.open(url, cwd: card.cwd, env: env) }
     }
 
+    /// Shows `url`, one of the card's designs, in its Design tab, in the
+    /// tab's Gloss session if one is up.
+    func showDesign(_ id: UUID, url: URL) {
+        designViews.preview(for: id).navigate(url)
+    }
+
+    /// Starts a Gloss session on the design the card's Design tab shows, for
+    /// Claude's `gloss wait --name design`.
+    func reviewDesign(_ id: UUID, url: URL) {
+        guard let card = card(id), let env = environment else { return }
+        designViews.preview(for: id).open(url, cwd: card.cwd, env: env)
+    }
+
+    /// Claude published a design: a new one goes on show in the Design tab,
+    /// and one published over is shown afresh. In a Gloss session,
+    /// `gloss open` and `gloss ready` move and reload the page instead.
+    private func designsShared(_ id: UUID) {
+        // The one just shared is the newest.
+        guard let view = designViews.existing(id), view.session != .live, view.session != .starting,
+              let newest = card(id)?.designs?.first, let url = URL(string: newest.url) else { return }
+        if view.requested == url { view.reload() } else { view.navigate(url) }
+    }
+
     /// A `gloss open` in the card, asking to show its page here rather than in
-    /// a window of Gloss's own. Gloss opens its window instead if this says no.
+    /// a window of Gloss's own: the Preview tab's session, or with `--name
+    /// design` the Design tab's. Gloss opens its window instead if this says no.
     private func hostGloss(_ id: UUID, _ body: Data, respond: @escaping (String?) -> Void) {
         guard card(id) != nil else { return respond("no such card") }
         guard let request = try? JSONDecoder().decode(Gloss.OpenRequest.self, from: body),
               let url = URL(string: request.url) else { return respond("Reeve could not read the request") }
-        guard request.name.isEmpty else { return respond("a card's preview holds one session, without --name") }
+        let (views, tab): (Previews, CardTab)
+        switch request.name {
+        case "": (views, tab) = (previews, .preview)
+        case Gloss.designSession: (views, tab) = (designViews, .design)
+        default: return respond("a card holds two sessions: its Preview tab's, without --name, and its Design tab's, --name \(Gloss.designSession)")
+        }
         guard let env = environment else { return respond("Reeve is still starting") }
-        previews.preview(for: id).open(url, cwd: request.cwd, live: request.live, env: env) { [weak self] error in
-            if error == nil { self?.tabs[id] = .preview }
+        views.preview(for: id).open(url, cwd: request.cwd, live: request.live, env: env) { [weak self] error in
+            if error == nil { self?.show(tab, for: id) }
             respond(error)
         }
     }
@@ -952,6 +1020,14 @@ final class Board: ObservableObject {
     /// A managed lane's steward hears its card went, unless `tell` is off.
     func close(_ id: UUID, archiving: Bool = false, tell: Bool = true) {
         let closing = card(id)
+        // Archived, it merged. Closed before it shipped, its run came to nothing.
+        if let closing {
+            if archiving {
+                settleRun(of: closing, .succeeded, "Merged · archived")
+            } else if closing.shippedAt == nil {
+                settleRun(of: closing, .failed, "Closed before it shipped")
+            }
+        }
         if archiving, var kept = closing {
             kept.archivedAt = Date()
             kept.activity = .idle
@@ -961,6 +1037,7 @@ final class Board: ObservableObject {
         }
         terminals.close(id)
         previews.close(id)
+        designViews.close(id)
         // Only ever a worktree Reeve made: a card without one works in the
         // person's own folder.
         if let closing, let path = closing.worktreePath, let repo = closing.repoPath {
@@ -978,6 +1055,7 @@ final class Board: ObservableObject {
         acceptingPlans.remove(id)
         answeringPlans.remove(id)
         vibesPrompts[id] = nil
+        leftDone.remove(id)
         vibesStartFailed.remove(id)
         vibesHeld.remove(id)
         launching.remove(id)
@@ -1179,6 +1257,7 @@ final class Board: ObservableObject {
     func shutdown() {
         terminals.stopAll()
         previews.stopAll()
+        designViews.stopAll()
         server?.stop()
         ServerInfo.remove(dataDir: dataDir, pid: ProcessInfo.processInfo.processIdentifier)
         save()
@@ -1241,12 +1320,15 @@ final class Board: ObservableObject {
     /// Claude Code spins a glyph at the front of its title while it works and
     /// puts ✳ there when it stops. No hook fires when a person presses Esc
     /// mid-turn, so the title is how a card learns its turn was interrupted.
+    /// A card still running after its Stop is running on its subagents, with
+    /// ✳ up while they work.
     private func titleChanged(_ id: UUID, _ title: String) {
+        if terminalTitles[id].map(cleanTerminalTitle) != cleanTerminalTitle(title) { objectWillChange.send() }
         terminalTitles[id] = title
-        guard title.hasPrefix("\u{2733}"), card(id)?.activity == .running, !awaitingPrompt.contains(id) else { return }
+        guard title.hasPrefix("\u{2733}"), card(id)?.activity == .running, !awaitingPrompt.contains(id), !stopped.contains(id) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.terminalTitles[id]?.hasPrefix("\u{2733}") == true, self.card(id)?.activity == .running,
-                  !self.awaitingPrompt.contains(id) else { return }
+                  !self.awaitingPrompt.contains(id), !self.stopped.contains(id) else { return }
             self.update(id) { card in
                 card.activity = .idle
                 card.waitingOn = nil
@@ -1272,6 +1354,7 @@ final class Board: ObservableObject {
             stopped.remove(cardId)
             settled.remove(cardId)
             leftQuestions[cardId] = nil
+            leftDone.remove(cardId)
         }
         if let reply { noteVibesReply(reply, on: before) }
         if Vibes.showsPlanDialog(event) {
@@ -1340,6 +1423,7 @@ final class Board: ObservableObject {
         let showing = selectedId == cardId ? tab(cardId) : nil
         if effect.plan != nil, showing != .plan { unseenPlans.insert(cardId) }
         if newDesign, showing != .design { unseenDesigns.insert(cardId) }
+        if effect.publishesDesign { designsShared(cardId) }
         if showing == .changes, event.hookEventName == "PostToolUse" || event.hookEventName == "Stop" {
             changeTicks[cardId, default: 0] += 1
         }
@@ -1412,6 +1496,7 @@ final class Board: ObservableObject {
                 if current, card.activity == .needsReview {
                     card.waitingOn = nil
                     leftQuestions[id] = result.waitingOn
+                    if result.done || Vibes.saysNothingLeft(lastMessage) { leftDone.insert(id) } else { leftDone.remove(id) }
                 }
             }
             updateBadge()
@@ -1604,9 +1689,10 @@ final class Board: ObservableObject {
         }
         vibesHeld.remove(id)
         settled.remove(id)
-        switch Vibes.next(stage: card.stage, waitingOn: leftQuestions.removeValue(forKey: id), nudges: card.vibesNudges, options: vibesOptions) {
+        let done = leftDone.remove(id) != nil
+        switch Vibes.next(stage: card.stage, waitingOn: leftQuestions.removeValue(forKey: id), done: done, nudges: card.vibesNudges, options: vibesOptions) {
         case .answer:
-            type(Vibes.noOneHome, into: id)
+            type(Vibes.answerYourself, into: id)
             update(id) { $0.vibesNudges = ($0.vibesNudges ?? VibesNudges(stage: $0.stage)).answering(in: $0.stage) }
             vibes?.questionsSelfAnswered += 1
             vibes?.note("Claude answered its own question on \(name)")
@@ -1614,8 +1700,11 @@ final class Board: ObservableObject {
             push(id, prompt, step: step, name: name)
         case .checkShipped:
             Task { await checkShipped(id, name: name) }
+        case .finish:
+            Task { await finishDone(id, name: name) }
         case .giveUp:
             vibes?.note("Gave up pushing \(name) · left for you")
+            settleRun(of: card, .failed, "VIBES MODE gave up · left for you")
         }
         save()
     }
@@ -1651,6 +1740,7 @@ final class Board: ObservableObject {
             card.merged = merged
             card.vibesNudges = nil
         }
+        settleRun(of: card, .succeeded, merged ? "Merged → main" : "Pull request open · yours to merge")
         if merged {
             vibes?.merged += 1
             vibes?.note("Claude merged \(name) → main · 0 reviews")
@@ -1665,6 +1755,22 @@ final class Board: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in self?.justShipped.remove(id) }
         // It may have been the repo's last card.
         thinkOfIdeas()
+    }
+
+    /// The classifier read the card as done, with nothing that needed a file
+    /// changed: it is closed into the Archive, summary and all. Only once git
+    /// agrees nothing would be lost, and only while nothing has happened since.
+    private func finishDone(_ id: UUID, name: String) async {
+        let turn = turns[id, default: 0]
+        if let lose = await closeWouldLose(id) {
+            vibes?.note("\(name) looks done, but \(lose.summary) · left for you")
+            save()
+            return
+        }
+        guard let card = card(id), inVibes(card), card.activity == .needsReview,
+              turns[id, default: 0] == turn, selectedId != id else { return }
+        vibes?.note("\(name) done · nothing to ship, closed")
+        close(id, archiving: true)
     }
 
     /// The plan dialog, approved unread. Enter takes its first option, a yes,
@@ -1772,6 +1878,126 @@ final class Board: ObservableObject {
 
     private func count(_ n: Int, _ noun: String) -> String {
         "\(n) \(noun)\(n == 1 ? "" : "s")"
+    }
+
+    // MARK: Schedules
+
+    /// Looks for schedules come due now, at the top of every minute after
+    /// that, and on waking: a Mac asleep through a run time runs it once it wakes.
+    private func startSchedules() {
+        guard scheduleTimer == nil else { return }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.tickSchedules() }
+        }
+        tickSchedules()
+        armScheduleTimer()
+    }
+
+    /// A second into the next minute, so a run due at 9:00 starts at 9:00.
+    private func armScheduleTimer() {
+        let now = Date()
+        let minute = Calendar.current.dateInterval(of: .minute, for: now)?.end ?? now.addingTimeInterval(60)
+        let timer = Timer(fire: minute.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.tickSchedules()
+                self?.armScheduleTimer()
+            }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleTimer = timer
+    }
+
+    /// Runs every schedule that has come due, once however many times it
+    /// was missed. One whose last card hasn't shipped is skipped, and says so.
+    private func tickSchedules(now: Date = Date()) {
+        for schedule in schedules {
+            guard let due = schedule.due(now: now) else { continue }
+            updateSchedule(schedule.id) { $0.checkedThrough = now }
+            // A card gone some way other than `close` can't hold the schedule up.
+            if let running = schedule.runInFlight, let cardId = running.cardId, card(cardId) == nil, !archive.contains(where: { $0.id == cardId }) {
+                updateSchedule(schedule.id) { $0.settle(cardId: cardId, .failed, detail: "Its card has gone") }
+            }
+            if let running = schedules.first(where: { $0.id == schedule.id })?.runInFlight {
+                let paused = running.cardId.map { !live.contains($0) } ?? false
+                updateSchedule(schedule.id) {
+                    $0.record(ScheduleRun(scheduledFor: due.scheduledFor, status: .skipped,
+                                          detail: paused ? "The last run’s card is paused · open it to carry on" : "The last run is still going",
+                                          late: due.late))
+                }
+                continue
+            }
+            fire(schedule.id, scheduledFor: due.scheduledFor, late: due.late)
+        }
+    }
+
+    /// Run now: a card straight away, whatever the last run is doing.
+    func runSchedule(_ id: UUID) {
+        fire(id, scheduledFor: Date(), late: false, manual: true)
+    }
+
+    /// One run: a card in the schedule's repo, on its prompt, straight into
+    /// In Progress with VIBES MODE on. Never the dialog that offers to work
+    /// in the folder when git won't make a worktree: there is nobody to
+    /// answer it, so the run fails instead.
+    private func fire(_ id: UUID, scheduledFor: Date, late: Bool, manual: Bool = false) {
+        guard let schedule = schedules.first(where: { $0.id == id }) else { return }
+        guard FileManager.default.fileExists(atPath: schedule.repoPath) else {
+            return updateSchedule(id) {
+                $0.record(ScheduleRun(scheduledFor: scheduledFor, status: .failed, detail: "\(schedule.repoPath) isn’t there any more", late: late, manual: manual))
+            }
+        }
+        let name = schedule.name.isEmpty ? "Scheduled" : schedule.name
+        let title = "\(name) · \(scheduledFor.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
+        Task {
+            do {
+                let card = try await createCard(cwd: schedule.repoPath, title: title, prompt: schedule.prompt, mode: .build,
+                                                model: schedule.model, effort: schedule.effort, vibes: true, lane: schedule.laneId,
+                                                open: false, inFolder: false, scheduleId: id)
+                updateSchedule(id) { $0.record(ScheduleRun(scheduledFor: scheduledFor, cardId: card.id, status: .running, late: late, manual: manual)) }
+            } catch {
+                NSLog("Reeve: schedule \(id) couldn't start a card: \(error.localizedDescription)")
+                updateSchedule(id) {
+                    $0.record(ScheduleRun(scheduledFor: scheduledFor, status: .failed, detail: "Couldn’t start a card: \(error.localizedDescription)", late: late, manual: manual))
+                }
+            }
+        }
+    }
+
+    /// How a scheduled card's run came out. Nothing for any other card.
+    private func settleRun(of card: Card, _ status: ScheduleRun.Status, _ detail: String) {
+        guard let scheduleId = card.scheduleId else { return }
+        updateSchedule(scheduleId) { $0.settle(cardId: card.id, status, detail: detail) }
+    }
+
+    @discardableResult
+    func addSchedule(_ schedule: Schedule) -> Schedule {
+        var schedule = schedule
+        schedule.checkedThrough = Date()
+        schedules.append(schedule)
+        save()
+        return schedule
+    }
+
+    /// Saves a schedule's edits, onto its runs as they are now (see `Schedule.applying`).
+    func saveSchedule(_ edited: Schedule) {
+        updateSchedule(edited.id) { $0 = $0.applying(edited) }
+    }
+
+    /// Its cards stay on the board, as cards of nobody's.
+    func deleteSchedule(_ id: UUID) {
+        schedules.removeAll { $0.id == id }
+        for card in cards where card.scheduleId == id { update(card.id) { $0.scheduleId = nil } }
+        save()
+    }
+
+    private func updateSchedule(_ id: UUID, _ change: (inout Schedule) -> Void) {
+        guard let index = schedules.firstIndex(where: { $0.id == id }) else { return }
+        var schedule = schedules[index]
+        change(&schedule)
+        guard schedule != schedules[index] else { return }
+        schedules[index] = schedule
+        save()
     }
 
     // MARK: Review
@@ -1994,9 +2220,11 @@ final class Board: ObservableObject {
             if card.hasLivePullRequest, !card.stagePinned { card.stage = .release }
         }
         // Merged, whatever waited on it can go on.
-        if self.card(id)?.pullRequest?.state == .merged, cards.contains(where: { $0.dependsOnId == id }) { vibesSweep() }
-        if !wasMerged, let card = self.card(id), let pr = card.pullRequest, pr.state == .merged {
-            tellSteward(about: card, "“\(displayTitle(card))” merged: PR #\(pr.number).", wake: .merged)
+        if let card = self.card(id), let pr = card.pullRequest, pr.state == .merged {
+            // However it got there: a person may have seen it through.
+            settleRun(of: card, .succeeded, "Merged")
+            if cards.contains(where: { $0.dependsOnId == id }) { vibesSweep() }
+            if !wasMerged { tellSteward(about: card, "“\(displayTitle(card))” merged: PR #\(pr.number).", wake: .merged) }
         }
     }
 
@@ -2156,6 +2384,7 @@ final class Board: ObservableObject {
         vibes = saved.vibes
         vibesOptions = saved.vibesOptions ?? VibesOptions()
         archive = saved.archive ?? []
+        schedules = saved.schedules ?? []
         pendingRemovals = saved.pendingRemovals ?? []
         pendingRemovals.forEach(removeWorktree)
     }
@@ -2173,7 +2402,7 @@ final class Board: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(SavedBoard(cards: cards, archive: archive, selectedId: selectedId, pendingRemovals: pendingRemovals, vibes: vibes, vibesOptions: vibesOptions, repos: repos, lanes: lanes)) else { return }
+        guard let data = try? encoder.encode(SavedBoard(cards: cards, archive: archive, selectedId: selectedId, pendingRemovals: pendingRemovals, vibes: vibes, vibesOptions: vibesOptions, repos: repos, lanes: lanes, schedules: schedules)) else { return }
         try? data.write(to: storeURL, options: .atomic)
         // Every change comes through here, so the hooks never answer off a stale list.
         server?.vibesCards.set(Set(cards.filter(inVibes).map(\.id)))
@@ -2195,6 +2424,7 @@ final class Board: ObservableObject {
         var vibesOptions: VibesOptions?
         var repos: [Repo]?
         var lanes: [Lane]?
+        var schedules: [Schedule]?
     }
 
     private struct WorktreeRemoval: Codable, Equatable {
