@@ -36,6 +36,39 @@ feature parity. What Reeve adds is the board.
   or down, or deletes it, which moves its cards to the lane above. With one
   lane its name is hidden and the board looks as it always has. VIBES MODE
   shows every card in one set of columns.
+- **Reeve can run a lane.** A managed swimlane (◆) has a goal and a steward:
+  Add managed swimlane… under the board, ⌥⇧⌘N, or Let Reeve Manage… in a
+  lane's ⋯. Give it a goal and either when it's done or that it's ongoing
+  ("keep the test suite green"), the repo, and its rules. The steward is a
+  `claude` session of its own in the repo, with no worktree, whose only tool
+  is `reeve` (`--tools Bash`, `reeve` alone allowed, `dontAsk`, none of your
+  settings). It never writes code. It files cards in its lane, orders them
+  with `--wait-on`, keeps a plan (`reeve lane plan`) and a log of what it did
+  and why (`reeve lane note`), and says when the goal is met (`reeve lane
+  done`).
+  - **You approve its cards**, by default: they wait in Backlog, dashed,
+    with Approve and Dismiss. Approve lets the steward start one when the
+    lane has room; Dismiss closes it. Starting one yourself approves it too.
+    Or let it start its own cards.
+  - **It keeps to its lane.** `reeve` knows a steward by its card
+    (`X-Reeve-Caller`, from `REEVE_CARD_ID`) and refuses it anything outside
+    its lane, a proposal you haven't approved, more cards in Design, Planning
+    or In Progress than the lane's limit, moving a started card (its column
+    follows its session), closing, merging, and changing lanes. This keeps a
+    steward to its brief; it isn't a security boundary.
+  - **Reeve wakes it** with one message starting `[Reeve]` when a card in its
+    lane ends a turn (once it's sorted), merges, or anything merges to main
+    (if you ask), and when you add, approve, dismiss, move or close one of
+    its cards or change its brief. What happens while it's busy or paused
+    waits, and arrives as one message. While a lane is managed, its Release
+    cards' pull requests are looked at every two minutes, since a merge on
+    GitHub fires no hook.
+  - **Its header says how it stands**, in the card glows: working (sky),
+    waiting on its cards (indigo), needs you (amber: cards to approve, or a
+    question), goal met (green), stopped (red, with Retry), or paused. Click
+    it to open the steward: its terminal beside the goal, the plan with each
+    step's card, what it did, and its rules. Stop Managing ends the steward
+    and leaves every card where it is.
 - **A card can wait on another.** Wait On in a card's context menu picks
   the card it waits on (or `reeve card edit --wait-on`). While that card
   hasn't merged, a waiting card in Backlog can't start: a drag to Design,
@@ -410,6 +443,11 @@ instead). `REEVE_SMOKE_START=plan` starts it planning, and
 `REEVE_SMOKE_MODEL`/`REEVE_SMOKE_EFFORT` pick its model and effort.
 `REEVE_SMOKE_APPROVE=1` (with `REEVE_SMOKE_START=plan`) presses the Plan
 tab's Approve once the plan dialog is up and logs the mode it lands in.
+
+`REEVE_SMOKE_MODE=managed` runs a managed lane in `REEVE_SMOKE_DIR` (a git
+repo): it waits for its steward (haiku unless `REEVE_SMOKE_MODEL` says) to
+propose cards, pictures the board, the open steward and the lane's sheet,
+approves one and waits for the steward to start it, then stops managing.
 
 `REEVE_SMOKE_MODE=repos` checks repos, backlog cards and swimlanes without
 Claude taking a turn: it adds `REEVE_SMOKE_DIR` as a repo, names a card in

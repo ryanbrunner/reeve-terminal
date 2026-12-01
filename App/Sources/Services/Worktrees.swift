@@ -75,6 +75,13 @@ enum Worktrees {
         return (try? await git(["merge-base", "--is-ancestor", branch, "HEAD"], in: repo, env: env)) != nil
     }
 
+    /// The commit the repo's remote main branch is on, as the remote says
+    /// now. Nil when there is no `origin` or it can't be reached.
+    static func remoteHead(repo: String, env: ShellEnvironment?) async -> String? {
+        guard let line = try? await git(["ls-remote", "origin", "HEAD"], in: repo, env: env) else { return nil }
+        return line.split(whereSeparator: \.isWhitespace).first.map(String.init)
+    }
+
     /// How many commits the worktree at `path` has made since `base`.
     static func commits(at path: String, since base: String, env: ShellEnvironment?) async -> Int {
         guard let count = try? await git(["rev-list", "--count", "\(base)..HEAD"], in: path, env: env) else { return 0 }

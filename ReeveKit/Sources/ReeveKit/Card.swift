@@ -180,6 +180,14 @@ public struct Card: Codable, Identifiable, Equatable, Sendable {
     public var ideasAsked: Bool?
     /// The card VIBES MODE thought of this one after, when it did.
     public var ideaFrom: UUID?
+    /// The managed lane this card is the steward of: its session runs the
+    /// lane, and it never shows in a column. Nil for every other card.
+    public var stewardOf: UUID?
+    /// The steward that filed this card, which it wears as "◆ Reeve".
+    public var madeBy: UUID?
+    /// Filed by a steward that proposes: it waits in Backlog for a person to
+    /// approve or dismiss it. Nil once approved.
+    public var proposed: Bool?
     /// When the card was cleaned up into the archive. Nil for a card on the board.
     public var archivedAt: Date?
     public var createdAt: Date
@@ -206,6 +214,9 @@ public struct Card: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = createdAt
     }
+
+    /// A managed lane's steward, not a card on the board.
+    public var isSteward: Bool { stewardOf != nil }
 
     /// The repo's or folder's own name, which the card wears as its repo chip.
     public var folderName: String {
@@ -269,7 +280,7 @@ extension Card {
     /// works on it again, and only a person moves it back. From the column
     /// they put it in, it moves forward again once they next speak to Claude.
     public func stage(running: Bool, hasChanges: Bool) -> Stage {
-        if stagePinned { return stage }
+        if stagePinned || isSteward { return stage }
         return max(stage, sessionStage(running: running, hasChanges: hasChanges))
     }
 

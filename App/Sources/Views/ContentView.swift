@@ -51,6 +51,9 @@ struct ContentView: View {
         .sheet(isPresented: $board.showingArchive) {
             ArchiveView().environmentObject(board)
         }
+        .sheet(item: $board.laneSheet) { sheet in
+            ManagedLaneSheet(sheet: sheet).environmentObject(board)
+        }
         .preferredColorScheme(.dark)
     }
 }

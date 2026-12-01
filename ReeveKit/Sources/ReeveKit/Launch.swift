@@ -48,7 +48,9 @@ public enum Launch {
     /// The card's model and effort come along on a resume too, so a card woken
     /// after a restart keeps them. A prompt goes in either way: a resumed
     /// session takes it as its next turn.
-    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil) -> [String] {
+    /// `extra` comes after the card's own flags and before the prompt: a
+    /// steward's tool restriction and brief (`Steward.arguments`).
+    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil, extra: [String] = []) -> [String] {
         var args = card.hasConversation
             ? ["--resume", card.sessionId.uuidString.lowercased()]
             : ["--session-id", card.sessionId.uuidString.lowercased()]
@@ -60,6 +62,7 @@ public enum Launch {
         if let mode = card.startMode, !card.hasConversation {
             args += ["--permission-mode", mode.permissionMode]
         }
+        args += extra
         if let prompt, !prompt.isEmpty {
             // A fresh design session hands its brief to `/design`.
             let mode = card.hasConversation ? nil : card.startMode

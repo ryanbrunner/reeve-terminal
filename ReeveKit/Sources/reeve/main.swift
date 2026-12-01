@@ -24,6 +24,17 @@ func run(_ argv: [String]) async -> ExitCode {
         }
         verb = found
         rest = Array(argv.dropFirst(2))
+    } else if first == "lane" {
+        guard argv.count > 1, !["help", "--help", "-h"].contains(argv[1]) else {
+            out("reeve lane <command>\n\n" + laneVerbs.map { "  " + $0.usage.split(separator: "\n")[0] }.joined(separator: "\n"))
+            return .ok
+        }
+        guard let found = laneVerbs.first(where: { $0.name == argv[1] }) else {
+            note("reeve: unknown command “lane \(argv[1])”\n\n" + usage)
+            return .usage
+        }
+        verb = found
+        rest = Array(argv.dropFirst(2))
     } else {
         guard let found = topVerbs.first(where: { $0.name == first }) else {
             note("reeve: unknown command “\(first)”\n\n" + usage)

@@ -69,6 +69,9 @@ struct BoardCommands: Commands {
             Button("New Swimlane…") { LaneName.ask(renaming: nil, board: board) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(board.vibes != nil)
+            Button("New Managed Swimlane…") { board.laneSheet = LaneSheet(purpose: .new) }
+                .keyboardShortcut("n", modifiers: [.command, .shift, .option])
+                .disabled(board.vibes != nil)
             Button("Ask Reeve…") {
                 if board.selected != nil { board.dismissOpenCard() }
                 board.commandBar.focus()
@@ -94,7 +97,8 @@ struct BoardCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character(String(n))))
             }
             Divider()
-            if let card = board.selected {
+            // A steward has no tabs or column, and is never renamed or moved.
+            if let card = board.selected, !card.isSteward {
                 ForEach(Array(CardTab.allCases.enumerated()), id: \.element) { index, tab in
                     Button("Show \(tab.label)") { board.show(tab, for: card.id) }
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])

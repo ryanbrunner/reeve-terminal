@@ -19,6 +19,7 @@ let topVerbs: [Verb] = [boardVerb, statusVerb, openVerb, vibesVerb, modelsVerb, 
 let cardVerbs: [Verb] = [
     addVerb, showVerb, planVerb, editVerb, moveVerb, runVerb, replyVerb,
     waitVerb, closeVerb, worktreeVerb, prVerb, mergeVerb, diffVerb,
+    approveVerb, dismissVerb,
 ]
 
 /// The card a verb names as its only positional, or none for the current card.
