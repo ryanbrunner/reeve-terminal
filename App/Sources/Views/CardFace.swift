@@ -76,6 +76,7 @@ struct CardFace: View {
                     .lineLimit(2)
             }
             footer
+            if !vibes, card.proposed == true { ProposalButtons(card: card) }
             if !vibes, card.pullRequest?.state == .open, let error = board.mergeErrors[card.id] {
                 Text(error)
                     .font(.mono(10))
@@ -91,6 +92,10 @@ struct CardFace: View {
             ZStack {
                 if shipped {
                     ShippedBackground()
+                } else if tone == nil, card.proposed == true {
+                    // Not on the board yet, quite: a steward's suggestion.
+                    RoundedRectangle(cornerRadius: 6).fill(Theme.panel)
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.edgeStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 } else {
                     GlowBackground(tone: tone)
                 }
@@ -126,9 +131,13 @@ struct CardFace: View {
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .help(help)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([board.displayTitle(card), label, waitsOnSpoken, card.pullRequest?.spoken, card.morePullRequestsSpoken].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([board.displayTitle(card), card.proposed == true ? "proposed by Reeve" : nil, label, waitsOnSpoken, card.pullRequest?.spoken, card.morePullRequestsSpoken].compactMap { $0 }.joined(separator: ", "))
         .accessibilityActions {
             // Combined into one element, the card would otherwise hide its button.
+            if !vibes, card.proposed == true {
+                Button("Approve") { board.approve(card.id) }
+                Button("Dismiss") { board.dismiss(card.id) }
+            }
             if !vibes, card.canMergePullRequest, blocker == nil, let pr = card.pullRequest {
                 Button("Merge pull request #\(pr.number)") { Task { try? await board.mergePullRequest(card.id) } }
             }
@@ -160,7 +169,12 @@ struct CardFace: View {
     private var calmFooter: some View {
         HStack(spacing: 6) {
             if solo { SoloChip() }
+            if card.proposed == true { Chip(text: "proposed") }
             Chip(text: card.folderName, color: Theme.folderColor(card.folderName), fill: Theme.folderColor(card.folderName).opacity(0.2))
+            if card.madeBy != nil {
+                Chip(text: "◆ Reeve", color: Theme.sky300, fill: Theme.sky500.opacity(0.1))
+                    .help("Filed by its lane's steward")
+            }
             if let pr = card.pullRequest {
                 Chip(text: "#\(pr.number)", color: pr.state.color, fill: pr.state.color.opacity(0.18))
             }
@@ -172,7 +186,7 @@ struct CardFace: View {
             } else if board.classifyErrors[card.id] != nil {
                 Chip(text: "unsorted", color: Theme.muted)
             }
-            if !board.live.contains(card.id) {
+            if !board.live.contains(card.id), card.proposed != true {
                 Chip(text: card.hasConversation ? "asleep" : "not started")
             }
             if card.stagePinned {
@@ -225,6 +239,40 @@ struct CardFace: View {
         if let more = card.morePullRequestsSpoken { lines.append(more) }
         if let error = board.classifyErrors[card.id] { lines.append("Couldn't sort: \(error)") }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// A steward's proposal: approve it, and the steward starts it when the lane
+/// has room; dismiss it, and it closes. Approve is sky, since it lets Claude work.
+private struct ProposalButtons: View {
+    @EnvironmentObject var board: Board
+    let card: Card
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button("Approve") { board.approve(card.id) }
+                .buttonStyle(ProposalButtonStyle(primary: true))
+                .help("Let the steward start it when the lane has room")
+            Button("Dismiss") { board.dismiss(card.id) }
+                .buttonStyle(ProposalButtonStyle(primary: false))
+                .help("Turn it down: the card closes, and the steward is told")
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct ProposalButtonStyle: ButtonStyle {
+    let primary: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.mono(10))
+            .foregroundStyle(primary ? Theme.sky200 : Theme.textSoft)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 4).fill(primary ? Theme.sky950.opacity(configuration.isPressed ? 1 : 0.8) : Theme.edge.opacity(configuration.isPressed ? 0.6 : 0)))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(primary ? Theme.sky700 : Theme.edge))
+            .contentShape(Rectangle())
     }
 }
 

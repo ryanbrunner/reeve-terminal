@@ -65,6 +65,10 @@ struct Client {
         var request = URLRequest(url: URL(string: path, relativeTo: base)!)
         request.httpMethod = method
         request.setValue("Bearer \(info.token)", forHTTPHeaderField: "Authorization")
+        // Which card's session is asking, so a steward is held to its lane's rules.
+        if let caller = ProcessInfo.processInfo.environment["REEVE_CARD_ID"], UUID(uuidString: caller) != nil {
+            request.setValue(caller, forHTTPHeaderField: API.callerHeader)
+        }
         if let body {
             request.httpBody = try API.encoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -113,6 +117,31 @@ struct Client {
                 throw CLIError("which card? Name one, or run this in a card's terminal or worktree", code: .usage)
             }
         }
+    }
+}
+
+extension Client {
+    // MARK: Lanes
+
+    func lanes() async throws -> [APILane] {
+        try await get("/api/lanes")
+    }
+
+    /// The lane a person named, by name or id, or the one this shell's
+    /// steward runs when they didn't.
+    func lane(_ ref: String?) async throws -> APILane {
+        let lanes = try await lanes()
+        if let ref {
+            guard let lane = Lane.find(ref, in: lanes.map(\.lane)) else {
+                throw CLIError("no lane “\(ref)”: " + lanes.map(\.lane.name).joined(separator: ", "))
+            }
+            return lanes.first { $0.lane.id == lane.id }!
+        }
+        if let caller = ProcessInfo.processInfo.environment["REEVE_CARD_ID"].flatMap(UUID.init(uuidString:)),
+           let mine = lanes.first(where: { $0.lane.managed?.stewardId == caller }) {
+            return mine
+        }
+        throw CLIError("which lane? Name one, or run this in a steward's terminal", code: .usage)
     }
 }
 

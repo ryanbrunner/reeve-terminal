@@ -34,12 +34,28 @@ struct CardPage: View {
     var body: some View {
         let tab = board.tab(card.id)
         VStack(spacing: 0) {
-            CardBar(card: card)
-            if card.queued == true {
+            if let lane = board.stewardLane(card.id) {
+                // A steward: its terminal, beside its lane's brief.
+                StewardHeader(card: card, lane: lane)
+                HStack(spacing: 0) {
+                    TerminalHost(cardId: card.id, focused: true)
+                        .padding(.leading, 10)
+                        .padding(.top, 6)
+                        .background(Theme.ink)
+                        .overlay {
+                            if !board.live.contains(card.id) { SleepingOverlay(card: card) }
+                        }
+                    Rectangle().fill(Theme.edge).frame(width: 1)
+                    StewardPanel(lane: lane)
+                        .frame(width: 360)
+                }
+            } else if card.queued == true {
+                CardBar(card: card)
                 // No worktree and no session: no terminal, plan or
                 // changes yet, only a way to start it.
                 BacklogPanel(card: card)
             } else {
+                CardBar(card: card)
                 CardTabBar(card: card, selected: tab)
                 ZStack {
                     // Always mounted, so the terminal keeps its size: every
@@ -369,6 +385,23 @@ private struct BacklogPanel: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(Theme.panel))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.edge))
             let blocker = board.blocker(of: card.id)
+            if card.proposed == true {
+                // A steward's proposal: the person's say, before anything starts.
+                VStack(spacing: 8) {
+                    Text("Reeve proposed this card. Approve it and the steward starts it when the lane has room, or start it yourself.")
+                        .font(.geist(12))
+                        .foregroundStyle(Theme.textSoft)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                    HStack(spacing: 10) {
+                        Button("Dismiss") { board.dismiss(card.id) }
+                            .buttonStyle(SecondaryButtonStyle())
+                        Button("Approve") { board.approve(card.id) }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                }
+                .padding(.bottom, 4)
+            }
             HStack(spacing: 10) {
                 Button("Design it") { board.startQueued(card.id, mode: .design) }
                     .buttonStyle(SecondaryButtonStyle())

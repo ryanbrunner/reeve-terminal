@@ -1944,3 +1944,152 @@ import Testing
         #expect(decoded.designs == nil)
     }
 }
+
+@Suite struct StewardTests {
+    private let laneId = UUID()
+
+    private func steward(_ autonomy: Steward.Autonomy = .propose, limit: Int = 2) -> Steward {
+        Steward(goal: "Phone alerts", doneWhen: "Every amber card alerts once", autonomy: autonomy, limit: limit, repoPath: "/r")
+    }
+
+    private func card(_ title: String, stage: Stage = .backlog, queued: Bool = false, proposed: Bool = false,
+                      activity: Activity = .idle) -> Card {
+        var card = Card(title: title, cwd: "/r", stage: stage, activity: activity)
+        card.laneId = laneId
+        card.queued = queued ? true : nil
+        card.proposed = proposed ? true : nil
+        return card
+    }
+
+    @Test func aLaneAndCardSavedBeforeStewardsDecode() throws {
+        let lane = try API.decoder().decode(Lane.self, from: Data(#"{"id":"\#(UUID().uuidString)","name":"Web"}"#.utf8))
+        #expect(lane.managed == nil)
+        var json = try JSONSerialization.jsonObject(with: API.encoder().encode(Card(title: "Old", cwd: "/r"))) as! [String: Any]
+        json["stewardOf"] = nil
+        json["madeBy"] = nil
+        json["proposed"] = nil
+        let old = try API.decoder().decode(Card.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!old.isSteward && old.madeBy == nil && old.proposed == nil)
+    }
+
+    @Test func aBriefWithOnlyItsEssentialsTakesTheDefaults() throws {
+        let id = UUID()
+        let decoded = try API.decoder().decode(Steward.self, from: Data(#"{"goal":"g","stewardId":"\#(id.uuidString)","repoPath":"/r"}"#.utf8))
+        #expect(decoded.autonomy == .propose && decoded.limit == 2 && decoded.wakeOn == [.turnEnded, .merged])
+        #expect(decoded.ongoing && !decoded.paused && decoded.plan.isEmpty && decoded.inbox.isEmpty)
+        let lane = Lane(name: "Alerts", managed: steward())
+        #expect(try API.decoder().decode(Lane.self, from: API.encoder().encode(lane)) == lane)
+    }
+
+    @Test func aStewardNeverMovesColumns() {
+        var session = Card(title: "Steward", cwd: "/r", stage: .backlog)
+        session.stewardOf = laneId
+        session.permissionMode = "plan"
+        #expect(session.stage(running: true, hasChanges: true) == .backlog)
+    }
+
+    @Test func theHeaderSaysTheMostPressingThingFirst() {
+        var managed = steward()
+        var session = Card(title: "Steward", cwd: "/r", activity: .running)
+        session.stewardOf = laneId
+        let proposal = card("Group alerts", queued: true, proposed: true)
+        let busy = card("Settings", stage: .inProgress, activity: .running)
+
+        managed.paused = true
+        #expect(StewardReading.of(managed, session: session, cards: [proposal]).state == .paused)
+        managed.paused = false
+        #expect(StewardReading.of(managed, session: nil, cards: []).state == .stopped)
+        session.activity = .error
+        #expect(StewardReading.of(managed, session: session, cards: []).state == .stopped)
+        session.activity = .running
+        let asking = StewardReading.of(managed, session: session, cards: [proposal, busy])
+        #expect(asking.state == .needsYou && asking.line == "1 card to approve" && asking.proposals == 1 && asking.working == 1)
+        #expect(StewardReading.of(managed, session: session, cards: [busy]).state == .working)
+        session.activity = .needsReview
+        let waiting = StewardReading.of(managed, session: session, cards: [busy])
+        #expect(waiting.state == .waiting && waiting.line == "Waiting on 1 card")
+        managed.goalMet = true
+        #expect(StewardReading.of(managed, session: session, cards: [busy]).state == .goalMet)
+        managed.goalMet = false
+        session.activity = .needsInput
+        session.waitingOn = "Keep quiet hours on weekends?"
+        #expect(StewardReading.of(managed, session: session, cards: []).line == "Asks: Keep quiet hours on weekends?")
+    }
+
+    @Test func aStewardKeepsToItsLaneAndItsLimit() {
+        let managed = steward(limit: 2)
+        let approved = card("Quiet hours", queued: true)
+        let proposal = card("Group alerts", queued: true, proposed: true)
+        let working = [card("A", stage: .planning), card("B", stage: .inProgress)]
+        func refusal(_ action: Steward.Action, _ card: Card, lane: UUID? = nil, cards: [Card]) -> APIError? {
+            Steward.refusal(action, card: card, cardLane: lane ?? laneId, steward: managed, laneId: laneId, laneName: "Alerts", cards: cards)
+        }
+        #expect(refusal(.start, approved, cards: [approved]) == nil)
+        #expect(refusal(.start, proposal, cards: [proposal])?.error == "it's waiting for the person to approve it")
+        #expect(refusal(.start, approved, cards: working + [approved])?.error.contains("its limit") == true)
+        // Testing and Release don't count, nor does a card still in the backlog.
+        #expect(refusal(.start, approved, cards: [card("C", stage: .testing), card("D", queued: true)] + [approved]) == nil)
+        #expect(refusal(.reply, approved, lane: UUID(), cards: []) != nil)
+        #expect(refusal(.move(lane: UUID()), approved, cards: []) != nil)
+        #expect(refusal(.move(lane: laneId), approved, cards: []) == nil)
+        #expect(refusal(.close, approved, cards: []) != nil)
+        #expect(refusal(.restage, card("Done", stage: .testing), cards: [])?.error.contains("only starts cards") == true)
+        var paused = managed
+        paused.paused = true
+        #expect(Steward.refusal(.reply, card: approved, cardLane: laneId, steward: paused, laneId: laneId, laneName: "Alerts", cards: [])?.error == "Alerts is paused")
+    }
+
+    @Test func wakeUpsArriveAsOneMessage() {
+        #expect(Steward.wakeMessage(["“A” merged: PR #4."]) == "[Reeve] “A” merged: PR #4.")
+        #expect(Steward.wakeMessage(["one", "two"]) == "[Reeve] Since your last turn:\n- one\n- two")
+    }
+
+    @Test func thePlanLinksStepsToCardsByTitle() {
+        let filed = card("Alert when a card turns amber")
+        let plan = Steward.plan(["alert when a card turns amber", "  ", "Document alerts"], cards: [filed])
+        #expect(plan == [Steward.Step(title: "alert when a card turns amber", cardId: filed.id), Steward.Step(title: "Document alerts")])
+    }
+
+    @Test func theLogKeepsTheNewestFifty() {
+        var managed = steward()
+        for i in 0..<60 { managed.note("step \(i)") }
+        managed.note("   ")
+        #expect(managed.log.count == Steward.logLimit && managed.log.first?.text == "step 59")
+    }
+
+    @Test func aStewardRunsReeveAndNothingElse() {
+        var managed = steward(.start, limit: 3)
+        managed.doneWhen = nil
+        let args = Steward.arguments(laneName: "Phone alerts", steward: managed)
+        #expect(args.starts(with: ["--tools", "Bash", "--allowedTools", "Bash(reeve *)", "--disallowedTools", "Bash(reeve *--force*)",
+                                   "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config", "--append-system-prompt"]))
+        let prompt = args.last!
+        #expect(prompt.contains("The goal: Phone alerts") && prompt.contains("This goal is ongoing"))
+        #expect(prompt.contains("At most 3") && prompt.contains("Start cards yourself") && prompt.contains("The goal never finishes"))
+        #expect(prompt.contains("reeve board --lane 'Phone alerts' --json"))
+
+        var card = Card(title: "Steward", cwd: "/r")
+        card.stewardOf = laneId
+        let launch = Launch.claudeArguments(for: card, prompt: "[Reeve] go", extra: args)
+        #expect(launch.last == "[Reeve] go" && launch.contains("--settings") && launch.contains("dontAsk"))
+    }
+
+    @Test func manageAndEditBodiesTakeTheirDefaults() throws {
+        let manage = try API.decoder().decode(ManageBody.self, from: Data(#"{"goal":"g","repo":"/r"}"#.utf8))
+        #expect(manage == ManageBody(goal: "g", repo: "/r"))
+        let edit = try API.decoder().decode(EditLaneBody.self, from: Data(#"{"paused":true}"#.utf8))
+        #expect(edit.paused == true && !edit.changesBrief)
+        #expect(EditLaneBody(doneWhen: "").changesBrief)
+    }
+
+    @Test func anAPILaneIsFlat() throws {
+        let lane = Lane(name: "Alerts", managed: steward())
+        let api = APILane(lane: lane, steward: StewardReading(state: .waiting, line: "Waiting on 1 card", proposals: 0, working: 1))
+        let json = try JSONSerialization.jsonObject(with: API.encoder().encode(api)) as! [String: Any]
+        #expect(json["name"] as? String == "Alerts" && (json["steward"] as? [String: Any])?["state"] as? String == "waiting")
+        #expect(try API.decoder().decode(APILane.self, from: API.encoder().encode(api)) == api)
+        // As an older app's lane.
+        let plain = try API.decoder().decode(APILane.self, from: API.encoder().encode(Lane(name: "Web")))
+        #expect(plain.lane.name == "Web" && plain.steward == nil)
+    }
+}

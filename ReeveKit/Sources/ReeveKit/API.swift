@@ -14,6 +14,12 @@ public enum API {
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }
+
+    /// The card whose session sent a request, from its `REEVE_CARD_ID`. Only
+    /// how a steward is told apart, to hold it to its lane's rules and credit
+    /// it with the cards it files: anything with the token could send it, so
+    /// it is never a security boundary.
+    public static let callerHeader = "X-Reeve-Caller"
 }
 
 /// A card as the API shows it: everything saved, plus what only the running
@@ -84,6 +90,133 @@ public struct BoardResponse: Codable, Equatable, Sendable {
         self.lanes = lanes
         self.selectedId = selectedId
         self.vibes = vibes
+    }
+}
+
+/// A lane as the API shows it: the lane, flat, plus how its steward stands
+/// when it is managed.
+public struct APILane: Codable, Equatable, Sendable {
+    public var lane: Lane
+    public var steward: StewardReading?
+    /// The steward's own card, while the lane is managed.
+    public var session: APICard?
+
+    public init(lane: Lane, steward: StewardReading? = nil, session: APICard? = nil) {
+        self.lane = lane
+        self.steward = steward
+        self.session = session
+    }
+
+    private enum Extra: String, CodingKey {
+        case steward, session
+    }
+
+    public init(from decoder: Decoder) throws {
+        lane = try Lane(from: decoder)
+        let extra = try decoder.container(keyedBy: Extra.self)
+        steward = try extra.decodeIfPresent(StewardReading.self, forKey: .steward)
+        session = try extra.decodeIfPresent(APICard.self, forKey: .session)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try lane.encode(to: encoder)
+        var extra = encoder.container(keyedBy: Extra.self)
+        try extra.encodeIfPresent(steward, forKey: .steward)
+        try extra.encodeIfPresent(session, forKey: .session)
+    }
+}
+
+/// A managed lane's brief, as `POST /api/lanes` and `/api/lanes/:id/manage` take it.
+public struct ManageBody: Codable, Equatable, Sendable {
+    public var goal: String
+    /// Nil or empty for an ongoing goal.
+    public var doneWhen: String?
+    public var autonomy: Steward.Autonomy
+    public var limit: Int
+    public var wakeOn: [Steward.Wake]
+    /// The repo the steward reads and files cards in.
+    public var repo: String
+    public var model: String?
+    public var effort: String?
+
+    public init(goal: String, doneWhen: String? = nil, autonomy: Steward.Autonomy = .propose, limit: Int = Steward.defaultLimit,
+                wakeOn: [Steward.Wake] = Steward.defaultWakeOn, repo: String, model: String? = nil, effort: String? = nil) {
+        self.goal = goal
+        self.doneWhen = doneWhen
+        self.autonomy = autonomy
+        self.limit = limit
+        self.wakeOn = wakeOn
+        self.repo = repo
+        self.model = model
+        self.effort = effort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        goal = try c.decode(String.self, forKey: .goal)
+        doneWhen = try c.decodeIfPresent(String.self, forKey: .doneWhen)
+        autonomy = try c.decodeIfPresent(Steward.Autonomy.self, forKey: .autonomy) ?? .propose
+        limit = try c.decodeIfPresent(Int.self, forKey: .limit) ?? Steward.defaultLimit
+        wakeOn = try c.decodeIfPresent([Steward.Wake].self, forKey: .wakeOn) ?? Steward.defaultWakeOn
+        repo = try c.decode(String.self, forKey: .repo)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+    }
+}
+
+/// `POST /api/lanes`: a lane, managed when `managed` is given.
+public struct CreateLaneBody: Codable, Equatable, Sendable {
+    public var name: String
+    public var managed: ManageBody?
+
+    public init(name: String, managed: ManageBody? = nil) {
+        self.name = name
+        self.managed = managed
+    }
+}
+
+/// `PATCH /api/lanes/:id`: what is given changes. An empty `doneWhen` makes
+/// the goal ongoing.
+public struct EditLaneBody: Codable, Equatable, Sendable {
+    public var name: String?
+    public var goal: String?
+    public var doneWhen: String?
+    public var autonomy: Steward.Autonomy?
+    public var limit: Int?
+    public var wakeOn: [Steward.Wake]?
+    public var paused: Bool?
+
+    public init(name: String? = nil, goal: String? = nil, doneWhen: String? = nil, autonomy: Steward.Autonomy? = nil,
+                limit: Int? = nil, wakeOn: [Steward.Wake]? = nil, paused: Bool? = nil) {
+        self.name = name
+        self.goal = goal
+        self.doneWhen = doneWhen
+        self.autonomy = autonomy
+        self.limit = limit
+        self.wakeOn = wakeOn
+        self.paused = paused
+    }
+
+    public var changesBrief: Bool {
+        goal != nil || doneWhen != nil || autonomy != nil || limit != nil || wakeOn != nil
+    }
+}
+
+/// `POST /api/lanes/:id/plan`: the steward's plan, in order.
+public struct LanePlanBody: Codable, Equatable, Sendable {
+    public var steps: [String]
+
+    public init(steps: [String]) {
+        self.steps = steps
+    }
+}
+
+/// `POST /api/lanes/:id/note`: a line in the lane's log.
+public struct LaneNoteBody: Codable, Equatable, Sendable {
+    public var text: String
+
+    public init(text: String) {
+        self.text = text
     }
 }
 

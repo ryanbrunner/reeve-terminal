@@ -50,7 +50,9 @@ public enum Launch {
     /// session takes it as its next turn.
     /// With `gloss`, the command for a Gloss Reeve can host, a card started in
     /// Design is told, every time it starts, to take feedback through Gloss.
-    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil, gloss: String? = nil) -> [String] {
+    /// `extra` comes after the card's own flags and before the prompt: a
+    /// steward's tool restriction and brief (`Steward.arguments`).
+    public static func claudeArguments(for card: Card, prompt: String? = nil, reviewsDir: String? = nil, gloss: String? = nil, extra: [String] = []) -> [String] {
         var args = card.hasConversation
             ? ["--resume", card.sessionId.uuidString.lowercased()]
             : ["--session-id", card.sessionId.uuidString.lowercased()]
@@ -63,6 +65,7 @@ public enum Launch {
         if let mode = card.startMode, !card.hasConversation {
             args += ["--permission-mode", mode.permissionMode]
         }
+        args += extra
         if let prompt, !prompt.isEmpty {
             // A fresh design session hands its brief to `/design`.
             let mode = card.hasConversation ? nil : card.startMode

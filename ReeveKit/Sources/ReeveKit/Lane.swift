@@ -5,10 +5,14 @@ import Foundation
 public struct Lane: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var id: UUID
     public var name: String
+    /// A managed lane: a goal, and the steward session that works toward it
+    /// by adding and starting cards here. Nil for a lane a person runs.
+    public var managed: Steward?
 
-    public init(id: UUID = UUID(), name: String) {
+    public init(id: UUID = UUID(), name: String, managed: Steward? = nil) {
         self.id = id
         self.name = name
+        self.managed = managed
     }
 
     /// The lane a board starts with, and the one it falls back to.

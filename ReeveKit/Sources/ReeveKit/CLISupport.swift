@@ -261,6 +261,7 @@ Driving
   reeve card wait [<card>] [--timeout SECONDS]
   reeve card merge <card>                     merge a Release card's pull request on GitHub
   reeve card close <card> [--force]
+  reeve card approve|dismiss <card>           decide on a card a steward proposed
   reeve open [<card>]
   reeve vibes [on | off]                      the board's VIBES MODE switch
 
@@ -270,6 +271,19 @@ Stages: \(StageName.accepted). Swimlanes (L) are rows across the columns,
 named by the person; `reeve board --json` lists them under "lanes".
 A backlog card made with --mode backlog starts nothing until it's moved to
 design, planning or in-progress.
+
+Swimlanes
+  reeve lane list                             the lanes, and how each steward stands
+  reeve lane show [<lane>]                    a lane's goal, steward, plan and log
+  reeve lane add <name…> [--goal TEXT (--done-when TEXT | --ongoing)] …
+  reeve lane manage <lane> --goal TEXT …      let Reeve run a lane with a steward
+  reeve lane edit [<lane>] [--goal …] [--limit N] …   reeve lane unmanage <lane>
+  reeve lane pause|resume [<lane>]
+  reeve lane plan <step…> [--lane L]          a steward's plan, in order
+  reeve lane note <text…> [--lane L]          a line in the lane's log: what, and why
+  reeve lane done [--lane L]                  the goal is met
+A managed lane (◆) has a goal and a steward: a Claude session that files
+and starts the lane's cards with reeve. <lane> left out is the steward's own.
 --json prints the API's answer and nothing else. `reeve card <command> --help`
 says more.
 

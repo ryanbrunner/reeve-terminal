@@ -17,15 +17,18 @@ struct BoardView: View {
                 Columns {
                     ForEach(Stage.allCases) { ColumnHeading(stage: $0) }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 16)
                 GeometryReader { geo in
                     ScrollView(.vertical) {
                         VStack(spacing: 10) {
                             ForEach(board.lanes) { lane in
-                                LaneView(lane: lane, titled: board.lanes.count > 1, minHeight: laneHeight(geo.size.height))
+                                // A managed lane always says whose it is.
+                                LaneView(lane: lane, titled: board.lanes.count > 1 || lane.managed != nil, minHeight: laneHeight(geo.size.height))
                             }
                             AddLaneButton()
                         }
+                        // Room for a managed lane's frame, which sits just outside its cells.
+                        .padding(.horizontal, 6)
                         .padding(.bottom, 4)
                     }
                     .scrollIndicators(.automatic)
@@ -41,7 +44,10 @@ struct BoardView: View {
     /// the columns used to, and a lane never gets too short to drop into.
     private func laneHeight(_ height: CGFloat) -> CGFloat {
         let count = CGFloat(board.lanes.count)
-        let titles: CGFloat = board.lanes.count > 1 ? 26 * count : 0
+        // A managed lane's title has its goal under it, and its frame around it.
+        let titles: CGFloat = board.lanes.reduce(0) { sum, lane in
+            sum + (lane.managed != nil ? 56 : board.lanes.count > 1 ? 26 : 0)
+        }
         let addButton: CGFloat = 28
         return max(140, (height - titles - addButton - 10 * count) / count)
     }
@@ -112,6 +118,13 @@ private struct LaneView: View {
                 }
             }
         }
+        // A managed lane is set apart by a frame, so its steward's header
+        // plainly reads as being about these cards. Drawn outside it, so its
+        // cells stay under the column headings.
+        .padding(.vertical, lane.managed == nil ? 0 : 4)
+        .overlay {
+            if lane.managed != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.edge).padding(.horizontal, -6) }
+        }
     }
 }
 
@@ -131,8 +144,15 @@ private struct LaneTitle: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            titleRow
+            if let managed = lane.managed, !collapsed { GoalLine(lane: lane, managed: managed) }
+        }
+    }
+
+    private var titleRow: some View {
         let index = board.lanes.firstIndex(of: lane) ?? 0
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { collapsed.toggle() }
             } label: {
@@ -145,6 +165,12 @@ private struct LaneTitle: View {
             .buttonStyle(.plain)
             .foregroundStyle(Theme.muted)
             .help(collapsed ? "Expand swimlane" : "Collapse swimlane")
+            if lane.managed != nil {
+                Text("◆")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.sky500)
+                    .help("Reeve manages this lane")
+            }
             Text(lane.name)
                 .font(.geist(13, .semibold))
                 .foregroundStyle(Theme.text)
@@ -157,14 +183,10 @@ private struct LaneTitle: View {
                 .font(.geist(12))
                 .foregroundStyle(Theme.muted.opacity(0.7))
                 .lineLimit(1)
+            Spacer()
+            if lane.managed != nil { StewardButton(lane: lane) }
             Menu {
-                Button("Rename…") { LaneName.ask(renaming: lane, board: board) }
-                Button("Move Up") { board.moveLane(lane.id, by: -1) }
-                    .disabled(index == 0)
-                Button("Move Down") { board.moveLane(lane.id, by: 1) }
-                    .disabled(index == board.lanes.count - 1)
-                Divider()
-                Button("Delete Lane…") { LaneName.confirmDelete(lane, board: board) }
+                LaneMenuItems(lane: lane, index: index)
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 11, weight: .medium))
             }
@@ -172,15 +194,150 @@ private struct LaneTitle: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .foregroundStyle(Theme.muted)
-            Spacer()
+            .help("Lane actions")
         }
         .padding(.horizontal, 10)
-        .frame(height: 20)
+        .frame(height: lane.managed == nil ? 20 : 28)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { withAnimation(.easeInOut(duration: 0.2)) { collapsed.toggle() } }
         .contextMenu {
             Button(collapsed ? "Expand" : "Collapse") { collapsed.toggle() }
-            Button("Rename…") { LaneName.ask(renaming: lane, board: board) }
+            Divider()
+            LaneMenuItems(lane: lane, index: index)
+        }
+    }
+}
+
+/// A lane's ⋯ menu. A managed lane's steward is opened, briefed, paused or
+/// let go from here; a person's lane can be handed to Reeve.
+private struct LaneMenuItems: View {
+    @EnvironmentObject var board: Board
+    let lane: Lane
+    let index: Int
+
+    var body: some View {
+        if let managed = lane.managed {
+            Button("Open Steward") { board.select(managed.stewardId) }
+            Button("Edit Goal and Rules…") { board.laneSheet = LaneSheet(purpose: .edit(lane.id)) }
+                .disabled(board.vibes != nil)
+            Button(managed.paused ? "Resume Steward" : "Pause Steward") { board.setPaused(lane.id, !managed.paused) }
+            Divider()
+        } else {
+            Button("Let Reeve Manage…") { board.laneSheet = LaneSheet(purpose: .manage(lane.id)) }
+                .disabled(board.vibes != nil)
+            Divider()
+        }
+        Button("Rename…") { LaneName.ask(renaming: lane, board: board) }
+        Button("Move Up") { board.moveLane(lane.id, by: -1) }
+            .disabled(index == 0)
+        Button("Move Down") { board.moveLane(lane.id, by: 1) }
+            .disabled(index == board.lanes.count - 1)
+        Divider()
+        if lane.managed != nil {
+            Button("Stop Managing…") { LaneName.confirmUnmanage(lane, board: board) }
+        }
+        Button("Delete Lane…") { LaneName.confirmDelete(lane, board: board) }
+            .disabled(board.lanes.count < 2)
+    }
+}
+
+/// Under a managed lane's name: what it is for, when it's done, and how far it has got.
+private struct GoalLine: View {
+    @EnvironmentObject var board: Board
+    let lane: Lane
+    let managed: Steward
+
+    private var progress: String {
+        let cards = board.cards(inLane: lane.id)
+        let merged = cards.filter { $0.pullRequest?.state == .merged }.count
+        let proposed = cards.filter { $0.proposed == true }.count
+        let open = cards.count - merged - proposed
+        return [merged > 0 ? "\(merged) merged" : nil, open > 0 ? "\(open) open" : nil, proposed > 0 ? "\(proposed) proposed" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(managed.goal)
+                .font(.geist(12))
+                .foregroundStyle(Theme.textSoft)
+                .lineLimit(1)
+                .help(managed.goal)
+            Text(managed.doneWhen.map { "Done when: \($0)" } ?? "Ongoing")
+                .font(.mono(11))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .help(managed.doneWhen ?? "No finish line: Reeve keeps the goal true")
+            if !progress.isEmpty {
+                Text(progress).font(.mono(11)).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 30)
+        .padding(.horizontal, 10)
+    }
+}
+
+/// The steward on its lane's header: its own glow, and one line on what it
+/// is doing or what it needs. Clicking it opens the steward.
+struct StewardButton: View {
+    @EnvironmentObject var board: Board
+    let lane: Lane
+
+    var body: some View {
+        if let managed = lane.managed, let reading = board.stewardReading(lane) {
+            HStack(spacing: 6) {
+                Button { board.select(managed.stewardId) } label: {
+                    HStack(spacing: 7) {
+                        mark(reading.state)
+                        Text("Reeve").foregroundStyle(Theme.muted)
+                        Text(reading.line).foregroundStyle(Theme.text).lineLimit(1)
+                    }
+                    .font(.mono(11))
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(GlowBackground(tone: tone(reading.state)))
+                    .overlay(alignment: .bottom) {
+                        if reading.state == .working { RunningRail().clipShape(RoundedRectangle(cornerRadius: 6)) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open the steward")
+                .accessibilityLabel("Steward: \(reading.line)")
+                if reading.state == .paused {
+                    Button("Resume") { board.setPaused(lane.id, false) }
+                        .buttonStyle(SecondaryButtonStyle(height: 24))
+                } else if reading.state == .stopped {
+                    Button("Retry") { board.restart(managed.stewardId) }
+                        .buttonStyle(SecondaryButtonStyle(height: 24))
+                }
+            }
+        }
+    }
+
+    private func tone(_ state: StewardState) -> GlowTone? {
+        switch state {
+        case .working: .running
+        case .waiting: .waiting
+        case .needsYou: .input
+        case .goalMet: .review
+        case .stopped: .error
+        case .paused, .idle: nil
+        }
+    }
+
+    @ViewBuilder
+    private func mark(_ state: StewardState) -> some View {
+        switch state {
+        case .needsYou: Image(systemName: "questionmark").foregroundStyle(GlowTone.input.mark)
+        case .goalMet: Image(systemName: "checkmark").foregroundStyle(GlowTone.review.mark)
+        case .stopped: Image(systemName: "xmark").foregroundStyle(GlowTone.error.mark)
+        case .waiting: Circle().fill(GlowTone.waiting.mark).frame(width: 6, height: 6).shadow(color: GlowTone.waiting.mark, radius: 3)
+        case .working: Circle().fill(GlowTone.running.mark).frame(width: 6, height: 6).shadow(color: GlowTone.running.mark, radius: 3)
+        case .paused: Image(systemName: "pause.fill").foregroundStyle(Theme.muted)
+        case .idle: Circle().fill(Theme.edgeStrong).frame(width: 6, height: 6)
         }
     }
 }
@@ -300,21 +457,40 @@ private struct AddLaneButton: View {
     @EnvironmentObject var board: Board
     @State private var hovering = false
 
+    @State private var hoveringManaged = false
+
     var body: some View {
-        Button {
-            LaneName.ask(renaming: nil, board: board)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                Text("Add swimlane").font(.geist(12))
+        HStack(spacing: 16) {
+            Button {
+                LaneName.ask(renaming: nil, board: board)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                    Text("Add swimlane").font(.geist(12))
+                }
+                .foregroundStyle(hovering ? Theme.text : Theme.muted.opacity(0.6))
+                .frame(height: 18)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(hovering ? Theme.text : Theme.muted.opacity(0.6))
-            .frame(height: 18)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help("New swimlane (⇧⌘N)")
+            Button {
+                board.laneSheet = LaneSheet(purpose: .new)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("◆").font(.system(size: 9)).foregroundStyle(Theme.sky500.opacity(hoveringManaged ? 1 : 0.7))
+                    Text("Add managed swimlane…").font(.geist(12))
+                }
+                .foregroundStyle(hoveringManaged ? Theme.text : Theme.muted.opacity(0.6))
+                .frame(height: 18)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringManaged = $0 }
+            .help("A lane Reeve runs toward a goal, filing its own cards (⌥⇧⌘N)")
+            Spacer()
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
     }
 }
@@ -345,16 +521,33 @@ enum LaneName {
     }
 
     @MainActor
+    static func confirmUnmanage(_ lane: Lane, board: Board) {
+        let alert = NSAlert()
+        alert.messageText = "Stop Reeve managing “\(lane.name)”?"
+        alert.informativeText = "Its steward's session ends. Every card stays where it is, and the lane is yours again."
+        alert.addButton(withTitle: "Stop Managing")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { board.unmanage(lane.id) }
+    }
+
+    @MainActor
     static func confirmDelete(_ lane: Lane, board: Board) {
         let count = board.cards(inLane: lane.id).count
         let index = board.lanes.firstIndex(of: lane) ?? 0
         guard count > 0, let heir = board.lanes[safe: index == 0 ? 1 : index - 1] else {
-            board.deleteLane(lane.id)
+            guard lane.managed != nil else { return board.deleteLane(lane.id) }
+            let alert = NSAlert()
+            alert.messageText = "Delete “\(lane.name)”?"
+            alert.informativeText = "Its steward's session ends."
+            alert.addButton(withTitle: "Delete Lane")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { board.deleteLane(lane.id) }
             return
         }
         let alert = NSAlert()
         alert.messageText = "Delete “\(lane.name)”?"
         alert.informativeText = "Its \(count == 1 ? "card moves" : "\(count) cards move") to “\(heir.name)”. Nothing else happens to \(count == 1 ? "it" : "them")."
+            + (lane.managed == nil ? "" : " Its steward's session ends.")
         alert.addButton(withTitle: "Delete Lane")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn { board.deleteLane(lane.id) }
@@ -483,6 +676,8 @@ enum CloseCard {
     /// pull request) asks first. Anything else just closes.
     @MainActor
     static func confirm(card: Card, board: Board) {
+        // A steward isn't closed like a card: its lane is let go.
+        if let lane = board.stewardLane(card.id) { return LaneName.confirmUnmanage(lane, board: board) }
         Task {
             guard let unmerged = await board.closeWouldLose(card.id) else {
                 board.close(card.id)

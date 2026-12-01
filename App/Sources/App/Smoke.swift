@@ -28,6 +28,7 @@ import ReeveKit
 /// Claude has replied and put the plan up again.
 /// `REEVE_SMOKE_MODE=preview` checks the Preview tab instead; see `runPreview`.
 /// `REEVE_SMOKE_MODE=repos` checks the repo list and Settings; see `runRepos`.
+/// `REEVE_SMOKE_MODE=managed` runs a managed lane; see `runManaged`.
 /// `REEVE_SMOKE_MODE=schedules` checks scheduled tasks; see `runSchedules`.
 @MainActor
 enum Smoke {
@@ -47,6 +48,10 @@ enum Smoke {
         }
         if env["REEVE_SMOKE_MODE"] == "repos" {
             Task { await runRepos(board: board, out: out, dir: dir) }
+            return
+        }
+        if env["REEVE_SMOKE_MODE"] == "managed" {
+            Task { await runManaged(board: board, out: out, dir: dir, env: env) }
             return
         }
         if env["REEVE_SMOKE_MODE"] == "schedules" {
@@ -612,6 +617,106 @@ enum Smoke {
     /// closes the card, opens Settings and takes the repo off and on again,
     /// saving a picture of each window and a line per check in `timeline.txt`.
     /// The repo is left on the list, so a second launch can find it saved.
+    /// A managed lane in `REEVE_SMOKE_DIR`, toward `REEVE_SMOKE_PROMPT` (a
+    /// small goal by default), its steward on `REEVE_SMOKE_MODEL` (haiku by
+    /// default). Waits for the steward to propose cards, checks it can't
+    /// start one unapproved, pictures the board, the open steward and the
+    /// lane's sheet, approves a card and waits for the steward to start it,
+    /// then stops managing and checks the cards stay. A line per check in
+    /// `timeline.txt`.
+    private static func runManaged(board: Board, out: String, dir: String, env: [String: String]) async {
+        var lines: [String] = []
+        var failures = 0
+        func log(_ line: String) {
+            lines.append(line)
+            FileHandle.standardError.write(Data(("reeve smoke: " + line + "\n").utf8))
+            try? lines.joined(separator: "\n").write(toFile: "\(out)/timeline.txt", atomically: true, encoding: .utf8)
+        }
+        func check(_ ok: Bool, _ what: String) {
+            log((ok ? "ok    " : "FAIL  ") + what)
+            if !ok { failures += 1 }
+        }
+        func wait(_ what: String, seconds: Double, until: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !until() {
+                if Date() > deadline { log("gave up waiting for \(what)"); return false }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            return true
+        }
+        func done() {
+            log(failures == 0 ? "ok" : "failed: \(failures)")
+            board.shutdown()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(failures == 0 ? 0 : 1) }
+        }
+        let window = NSApp.windows.first { $0.isVisible }
+        func picture(_ name: String, _ shown: NSWindow? = nil) async {
+            try? await Task.sleep(for: .milliseconds(1200))
+            snapshot(to: "\(out)/\(name).png", window: shown ?? window)
+        }
+
+        board.addRepo(path: dir)
+        let goal = env["REEVE_SMOKE_PROMPT"] ?? "The repo's README says in one paragraph what the project is for"
+        let lane = board.addManagedLane(named: "Smoke lane", ManageBody(
+            goal: goal, doneWhen: "The README has that paragraph", limit: 1, repo: dir,
+            model: env["REEVE_SMOKE_MODEL"] ?? "haiku", effort: env["REEVE_SMOKE_EFFORT"]))
+        guard let managed = lane.managed else { check(false, "the lane is managed"); return done() }
+        check(board.card(managed.stewardId)?.isSteward == true, "the steward is a card of its own")
+        check(board.cards(inLane: lane.id).isEmpty && !board.ordered.contains { $0.isSteward }, "the steward is in no column")
+        await picture("1-board-starting")
+
+        // A folder Claude Code has not seen asks whether to trust it, as
+        // for any card; the default is "No, exit", so step down to yes.
+        board.select(managed.stewardId)
+        try? await Task.sleep(for: .seconds(8))
+        if board.card(managed.stewardId)?.hasConversation == false {
+            log("accepting folder trust")
+            let view = board.terminals.view(for: managed.stewardId)
+            view.send(txt: "\u{1b}[B")
+            try? await Task.sleep(for: .milliseconds(500))
+            view.send(txt: "\r")
+        }
+        board.dismissOpenCard()
+
+        let proposed = await wait("a proposal", seconds: 240) {
+            !board.cards(inLane: lane.id).filter { $0.proposed == true }.isEmpty && board.card(managed.stewardId)?.activity != .running
+        }
+        let proposals = board.cards(inLane: lane.id).filter { $0.proposed == true }
+        check(proposed && proposals.allSatisfy { $0.madeBy == managed.stewardId && $0.queued == true },
+              "the steward proposed \(proposals.count) card(s), waiting in Backlog")
+        if let reading = board.stewardReading(board.lane(lane.id) ?? lane) {
+            check(reading.state == .needsYou, "the header asks for approval: \(reading.line)")
+        }
+        await picture("2-proposals")
+
+        board.select(managed.stewardId)
+        await picture("3-steward-open")
+        board.dismissOpenCard()
+        board.laneSheet = LaneSheet(purpose: .edit(lane.id))
+        try? await Task.sleep(for: .milliseconds(1200))
+        let sheet = NSApp.windows.first { $0.isSheet && $0.isVisible }
+        check(sheet != nil, "the lane's sheet opens")
+        await picture("4-lane-sheet", sheet)
+        board.laneSheet = nil
+        try? await Task.sleep(for: .milliseconds(600))
+
+        if let first = proposals.first {
+            board.approve(first.id)
+            check(board.card(first.id)?.proposed == nil, "Approve clears the proposal")
+            let started = await wait("the steward to start the approved card", seconds: 180) { board.card(first.id)?.queued == nil }
+            check(started, "the steward started the approved card")
+            await picture("5-approved")
+        }
+
+        board.unmanage(lane.id)
+        check(board.lane(lane.id)?.managed == nil && board.card(managed.stewardId) == nil, "Stop Managing ends the steward")
+        check(board.cards(inLane: lane.id).count == proposals.count, "and leaves its cards")
+        check(board.cards(inLane: lane.id).allSatisfy { $0.proposed == nil }, "proposals become plain cards")
+        await picture("6-unmanaged")
+        for card in board.cards(inLane: lane.id) { board.close(card.id) }
+        done()
+    }
+
     private static func runRepos(board: Board, out: String, dir: String) async {
         var lines: [String] = []
         var failures = 0

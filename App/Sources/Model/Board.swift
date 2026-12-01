@@ -17,6 +17,9 @@ final class Board: ObservableObject {
     /// have no session or worktree any more; this is only a record.
     @Published private(set) var archive: [Card] = []
     @Published var showingArchive = false
+    /// The managed lane sheet, while it is up: a new lane, handing one to
+    /// Reeve, or changing one's brief.
+    @Published var laneSheet: LaneSheet?
     /// Work that starts itself on a cron schedule, each with its runs.
     @Published private(set) var schedules: [Schedule] = []
     @Published var showingSchedules = false
@@ -151,6 +154,9 @@ final class Board: ObservableObject {
     /// Cards VIBES MODE has left alone because what they wait on hasn't
     /// merged, so the ledger says so once rather than at every sweep.
     private var vibesHeld: Set<UUID> = []
+    /// The turn each lane card last told its steward about, so a turn sorted
+    /// twice is heard once.
+    private var toldTurns: [UUID: Int] = [:]
     /// Looks for schedules that have come due, from once the shell
     /// environment is in.
     private var scheduleTimer: Timer?
@@ -211,22 +217,28 @@ final class Board: ObservableObject {
             self.environment = env
             self.drainStarts()
             for card in self.cards { self.refreshPullRequest(card.id) }
+            // What stewards were told before a quit, they hear now.
+            for lane in self.lanes where lane.managed != nil { self.deliverInbox(lane.id) }
+            self.watchStewards()
             self.startSchedules()
         }
     }
 
     // MARK: Reading the board
 
+    // A managed lane's steward is a card, so it gets a session, hooks and a
+    // terminal like any other, but it is never in a column: these leave it out.
+
     func cards(in stage: Stage) -> [Card] {
-        cards.filter { $0.stage == stage }
+        cards.filter { $0.stage == stage && !$0.isSteward }
     }
 
     func cards(in stage: Stage, lane: UUID) -> [Card] {
-        cards.filter { $0.stage == stage && self.lane(of: $0).id == lane }
+        cards.filter { $0.stage == stage && !$0.isSteward && self.lane(of: $0).id == lane }
     }
 
     func cards(inLane lane: UUID) -> [Card] {
-        cards.filter { self.lane(of: $0).id == lane }
+        cards.filter { !$0.isSteward && self.lane(of: $0).id == lane }
     }
 
     /// The board in reading order: lane by lane, and in each, column by
@@ -341,9 +353,14 @@ final class Board: ObservableObject {
     /// With no mode it goes in Backlog and nothing happens: no worktree and
     /// no session until it is moved on (see `launch`). The worktree waits
     /// too, so it starts from HEAD as it is then.
+    ///
+    /// `madeBy` is the steward that filed it, which `proposed` has wait for a
+    /// person's approval. A card a person adds to a managed lane is news to
+    /// its steward.
     @discardableResult
     func createCard(cwd: String, title: String, prompt: String?, mode: StartMode?, model: String?, effort: String?,
-                    vibes: Bool = false, lane: UUID? = nil, open: Bool, inFolder: Bool, scheduleId: UUID? = nil) async throws -> Card {
+                    vibes: Bool = false, lane: UUID? = nil, open: Bool, inFolder: Bool, scheduleId: UUID? = nil,
+                    madeBy: UUID? = nil, proposed: Bool = false) async throws -> Card {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var card = Card(title: title, cwd: cwd, stage: .backlog)
         card.vibes = vibes ? true : nil
@@ -351,6 +368,8 @@ final class Board: ObservableObject {
         card.laneId = lanes.contains { $0.id == lane } ? lane : nil
         card.model = model
         card.effort = effort
+        card.madeBy = madeBy
+        card.proposed = proposed && mode == nil ? true : nil
         guard let mode else {
             card.queued = true
             let prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -358,6 +377,7 @@ final class Board: ObservableObject {
             cards.append(card)
             if open { selectedId = card.id }
             save()
+            landedInLane(card)
             startBacklog()
             return card
         }
@@ -379,6 +399,7 @@ final class Board: ObservableObject {
             save()
             throw error
         }
+        landedInLane(card)
         return self.card(card.id) ?? card
     }
 
@@ -445,6 +466,8 @@ final class Board: ObservableObject {
                 card.baseCommit = made.base
             }
             card.queued = nil
+            // Started by a person, it is approved.
+            card.proposed = nil
             card.startMode = start
             if card.stage == .backlog { card.stage = start.stage }
         }
@@ -462,7 +485,10 @@ final class Board: ObservableObject {
     }
 
     func select(_ id: UUID) {
+        let leaving = selectedId
         selectedId = id
+        // A steward left for one of its cards hears what it missed.
+        if let leaving, leaving != id, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
         cameBackFrom = nil
         refreshPullRequest(id)
         // What it waits on may have merged since the board last asked.
@@ -478,6 +504,7 @@ final class Board: ObservableObject {
 
     /// Back to the board. The card's session keeps running.
     func dismissOpenCard() {
+        let leaving = selectedId
         if let id = selectedId {
             cameBackFrom = id
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
@@ -486,6 +513,7 @@ final class Board: ObservableObject {
         }
         selectedId = nil
         save()
+        if let leaving, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
         // Nobody is typing into it any more, so VIBES MODE can.
         vibesSweep()
     }
@@ -607,18 +635,23 @@ final class Board: ObservableObject {
     /// A backlog card moved to Design, Planning or In Progress starts, unless
     /// `launching` is off, for a caller that starts it itself. One waiting on
     /// a card that hasn't merged can't start, so it stays where it is.
-    func move(_ id: UUID, to stage: Stage? = nil, lane: UUID? = nil, launching: Bool = true) {
+    ///
+    /// A managed lane's steward hears of the move, unless `byPerson` is off:
+    /// the steward moved it itself.
+    func move(_ id: UUID, to stage: Stage? = nil, lane: UUID? = nil, launching: Bool = true, byPerson: Bool = true) {
         if let stage, card(id)?.queued == true, Card.launch(movingTo: stage) != nil, let refusal = startRefusal(id) {
             // A caller that starts it itself says why in its own words.
             if launching { refuseStart(id, refusal) }
             return
         }
+        let before = card(id)
         update(id) { card in
             if let lane, lanes.contains(where: { $0.id == lane }) { card.laneId = lane }
             guard let stage, card.stage != stage else { return }
             card.stage = stage
             card.stagePinned = true
         }
+        if byPerson, let before, let after = card(id) { personMoved(before, after) }
         if launching, let stage, card(id)?.queued == true, let mode = Card.launch(movingTo: stage) {
             startQueued(id, mode: mode)
         }
@@ -689,15 +722,21 @@ final class Board: ObservableObject {
 
     func renameLane(_ id: UUID, to name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let i = lanes.firstIndex(where: { $0.id == id }) else { return }
+        guard !name.isEmpty, let i = lanes.firstIndex(where: { $0.id == id }), lanes[i].name != name else { return }
         lanes[i].name = name
         save()
+        if let steward = lanes[i].managed?.stewardId {
+            update(steward) { $0.title = "\(name) steward" }
+            tellSteward(id, "The person renamed the lane \(name).")
+        }
     }
 
     /// Takes a lane off the board. Its cards go to the lane above it, or the
     /// one below for the top lane. The last lane stays.
     func deleteLane(_ id: UUID) {
-        guard lanes.count > 1, let i = lanes.firstIndex(where: { $0.id == id }) else { return }
+        guard lanes.count > 1, lanes.contains(where: { $0.id == id }) else { return }
+        unmanage(id)
+        guard let i = lanes.firstIndex(where: { $0.id == id }) else { return }
         let heir = lanes[i == 0 ? 1 : i - 1].id
         for card in cards where lane(of: card).id == id {
             update(card.id) { $0.laneId = heir }
@@ -719,6 +758,255 @@ final class Board: ObservableObject {
         Lane.find(ref, in: lanes)
     }
 
+    // MARK: Managed lanes
+
+    func lane(_ id: UUID) -> Lane? {
+        lanes.first { $0.id == id }
+    }
+
+    /// The managed lane whose steward is the card `id`.
+    func stewardLane(_ id: UUID) -> Lane? {
+        lanes.first { $0.managed?.stewardId == id }
+    }
+
+    /// How the lane's steward stands, for its header. Nil for a lane a person runs.
+    func stewardReading(_ lane: Lane) -> StewardReading? {
+        lane.managed.map { StewardReading.of($0, session: card($0.stewardId), cards: cards(inLane: lane.id)) }
+    }
+
+    /// The lane as `reeve` sees it.
+    func apiLane(_ lane: Lane) -> APILane {
+        APILane(lane: lane, steward: stewardReading(lane), session: lane.managed.flatMap { card($0.stewardId) }.map(apiCard))
+    }
+
+    /// A new lane that Reeve runs toward `brief`'s goal.
+    @discardableResult
+    func addManagedLane(named name: String, _ brief: ManageBody) -> Lane {
+        let lane = addLane(named: name)
+        manage(lane.id, brief)
+        return self.lane(lane.id) ?? lane
+    }
+
+    /// Hands the lane to a steward: a session of its own in the brief's repo,
+    /// with no worktree, told the goal and started at once. It reads whatever
+    /// cards are already in the lane.
+    func manage(_ laneId: UUID, _ brief: ManageBody) {
+        guard let i = lanes.firstIndex(where: { $0.id == laneId }), lanes[i].managed == nil else { return }
+        let name = lanes[i].name
+        var session = Card(title: "\(name) steward", cwd: brief.repo, stage: .backlog)
+        session.stewardOf = laneId
+        session.laneId = laneId
+        session.model = brief.model?.isEmpty == false ? brief.model : nil
+        session.effort = brief.effort?.isEmpty == false ? brief.effort : nil
+        cards.append(session)
+        let done = brief.doneWhen?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lanes[i].managed = Steward(goal: brief.goal.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   doneWhen: done?.isEmpty == false ? done : nil, autonomy: brief.autonomy,
+                                   limit: max(1, brief.limit), wakeOn: brief.wakeOn, stewardId: session.id, repoPath: brief.repo)
+        save()
+        begin(session.id, prompt: Steward.openingPrompt(laneName: name, hasCards: !cards(inLane: laneId).isEmpty))
+        // Where main is now, so the next merge to it is news.
+        if brief.wakeOn.contains(.mainMerged) { Task { await checkMain(laneId) } }
+    }
+
+    /// Ends the lane's steward and hands the lane back to the person. Its
+    /// cards stay where they are; proposals become plain backlog cards.
+    func unmanage(_ laneId: UUID) {
+        guard let i = lanes.firstIndex(where: { $0.id == laneId }), let managed = lanes[i].managed else { return }
+        lanes[i].managed = nil
+        for card in cards where card.laneId == laneId && card.proposed == true {
+            update(card.id) { $0.proposed = nil }
+        }
+        close(managed.stewardId, tell: false)
+        save()
+    }
+
+    private func updateSteward(_ laneId: UUID, _ change: (inout Steward) -> Void) {
+        guard let i = lanes.firstIndex(where: { $0.id == laneId }), var managed = lanes[i].managed else { return }
+        let before = managed
+        change(&managed)
+        guard managed != before else { return }
+        lanes[i].managed = managed
+        save()
+    }
+
+    /// Renames the lane, changes its brief, or pauses or resumes its steward.
+    /// The steward hears of a new brief; its next start takes it as well.
+    func editLane(_ laneId: UUID, _ body: EditLaneBody) {
+        if let name = body.name { renameLane(laneId, to: name) }
+        var told: [String] = []
+        updateSteward(laneId) { steward in
+            if let goal = body.goal?.trimmingCharacters(in: .whitespacesAndNewlines), !goal.isEmpty, goal != steward.goal {
+                steward.goal = goal
+                steward.goalMet = false
+                told.append("The goal is now: \(goal)")
+            }
+            if let given = body.doneWhen?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                let done = given.isEmpty ? nil : given
+                if done != steward.doneWhen {
+                    steward.doneWhen = done
+                    steward.goalMet = false
+                    told.append(done.map { "Done when: \($0)" } ?? "The goal is ongoing now, with no finish line")
+                }
+            }
+            if let autonomy = body.autonomy, autonomy != steward.autonomy {
+                steward.autonomy = autonomy
+                told.append(autonomy == .propose ? "New cards wait for the person to approve them from now on" : "You may start cards yourself from now on")
+            }
+            if let limit = body.limit.map({ max(1, $0) }), limit != steward.limit {
+                steward.limit = limit
+                told.append("At most \(limit) cards may work at once now")
+            }
+            if let wakeOn = body.wakeOn { steward.wakeOn = wakeOn }
+        }
+        if !told.isEmpty { tellSteward(laneId, "The person changed the brief. " + told.joined(separator: ". ") + ".") }
+        if let paused = body.paused { setPaused(laneId, paused) }
+        if body.wakeOn?.contains(.mainMerged) == true { Task { await checkMain(laneId) } }
+    }
+
+    /// A paused steward files and starts nothing; what happens meanwhile
+    /// waits for it, and it hears all of it when resumed.
+    func setPaused(_ laneId: UUID, _ paused: Bool) {
+        updateSteward(laneId) { $0.paused = paused }
+        if !paused { deliverInbox(laneId) }
+    }
+
+    /// The steward's plan, each step linked to the lane's card of that title.
+    func setPlan(_ laneId: UUID, _ steps: [String]) {
+        let plan = Steward.plan(steps, cards: cards(inLane: laneId))
+        updateSteward(laneId) { $0.plan = plan }
+    }
+
+    func noteLane(_ laneId: UUID, _ text: String) {
+        updateSteward(laneId) { $0.note(text) }
+    }
+
+    /// The steward says "done when" holds. The header says so, for the person to review.
+    func markGoalMet(_ laneId: UUID) {
+        updateSteward(laneId) { steward in
+            steward.goalMet = true
+            steward.note("Said the goal is met")
+        }
+    }
+
+    /// A person approved a card the steward proposed: the steward may start it now.
+    func approve(_ id: UUID) {
+        guard let card = card(id), card.proposed == true else { return }
+        update(id) { $0.proposed = nil }
+        tellSteward(about: card, "The person approved “\(displayTitle(card))”. Start it when the lane has room.")
+    }
+
+    /// A person turned a proposal down: it closes, and the steward hears not to file it again.
+    func dismiss(_ id: UUID) {
+        guard let card = card(id), card.proposed == true else { return }
+        tellSteward(about: card, "The person dismissed “\(displayTitle(card))”, so it's closed. Don't file it again unless they ask.")
+        close(id, tell: false)
+    }
+
+    /// A card just made in a lane: a step of the steward's plan by its title
+    /// links to it, and a person's card is news to the steward.
+    private func landedInLane(_ card: Card) {
+        let laneId = lane(of: card).id
+        guard lane(laneId)?.managed != nil else { return }
+        updateSteward(laneId) { steward in
+            for i in steward.plan.indices where steward.plan[i].cardId == nil
+                && steward.plan[i].title.caseInsensitiveCompare(card.title) == .orderedSame {
+                steward.plan[i].cardId = card.id
+            }
+        }
+        if card.madeBy == nil {
+            tellSteward(laneId, "The person added “\(displayTitle(card))” to the lane, in \(card.stage.label).")
+        }
+    }
+
+    private func personMoved(_ before: Card, _ after: Card) {
+        let from = lane(of: before).id
+        let to = lane(of: after).id
+        let title = displayTitle(after)
+        if from != to {
+            tellSteward(from, "The person moved “\(title)” out of the lane.")
+            tellSteward(to, "The person moved “\(title)” into the lane, in \(after.stage.label).")
+        } else if before.stage != after.stage {
+            tellSteward(to, "The person moved “\(title)” to \(after.stage.label).")
+        }
+    }
+
+    /// Tells the steward of `card`'s lane what happened to it, when the lane
+    /// is managed and its steward wakes for that.
+    private func tellSteward(about card: Card, _ event: String, wake: Steward.Wake? = nil) {
+        guard !card.isSteward else { return }
+        tellSteward(lane(of: card).id, event, wake: wake)
+    }
+
+    private func tellSteward(_ laneId: UUID, _ event: String, wake: Steward.Wake? = nil) {
+        guard let managed = lane(laneId)?.managed else { return }
+        if let wake, !managed.wakes(on: wake) { return }
+        updateSteward(laneId) { steward in
+            steward.inbox.append(event)
+            if steward.inbox.count > 20 { steward.inbox.removeFirst(steward.inbox.count - 20) }
+        }
+        deliverInbox(laneId)
+    }
+
+    /// Wakes the lane's steward with everything it hasn't heard, in one
+    /// message, once it is free to hear it: not paused, not mid-turn and not
+    /// showing a dialog. Otherwise it waits, for the steward's next Stop or
+    /// its resume. A steward that isn't running is started with it.
+    func deliverInbox(_ laneId: UUID) {
+        guard let managed = lane(laneId)?.managed, !managed.paused, !managed.inbox.isEmpty,
+              let session = card(managed.stewardId), !starting.contains(session.id), !dialogOpen.contains(session.id),
+              session.activity != .running, session.activity != .waiting,
+              // Open, it may be mid-sentence with a person; it hears once they leave.
+              selectedId != session.id else { return }
+        guard (try? reply(session.id, text: Steward.wakeMessage(managed.inbox), force: false)) != nil else { return }
+        updateSteward(laneId) { $0.inbox = [] }
+    }
+
+    /// A lane card's turn ended and was sorted: its steward hears where it
+    /// got to, once a turn.
+    private func heardTurnEnd(_ id: UUID) {
+        guard stopped.contains(id), let card = card(id), !card.isSteward, lane(of: card).managed != nil else { return }
+        let turn = turns[id, default: 0]
+        guard toldTurns[id] != turn else { return }
+        toldTurns[id] = turn
+        var line = "“\(displayTitle(card))” ended a turn, in \(card.stage.label)"
+        line += card.summary.map { ": \($0)" } ?? "."
+        if let question = leftQuestions[id] { line += " It asks: \(question)" }
+        tellSteward(about: card, line, wake: .turnEnded)
+    }
+
+    /// Every two minutes, while any lane is managed: its Release cards'
+    /// pull requests are looked up again, since a merge on GitHub fires no
+    /// hook, and main is looked at for stewards that wake on it.
+    private func watchStewards() {
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(120))
+                guard let self else { return }
+                await self.lookInOnStewards()
+            }
+        }
+    }
+
+    private func lookInOnStewards() async {
+        for lane in lanes {
+            guard let managed = lane.managed, !managed.paused else { continue }
+            for card in cards(in: .release, lane: lane.id) where card.pullRequest.map({ $0.state == .open || $0.state == .draft }) == true {
+                await findPullRequest(card.id)
+            }
+            if managed.wakes(on: .mainMerged) { await checkMain(lane.id) }
+        }
+    }
+
+    private func checkMain(_ laneId: UUID) async {
+        guard let managed = lane(laneId)?.managed,
+              let head = await Worktrees.remoteHead(repo: managed.repoPath, env: environment) else { return }
+        let before = lane(laneId)?.managed?.mainHead
+        guard head != before else { return }
+        updateSteward(laneId) { $0.mainHead = head }
+        if before != nil { tellSteward(laneId, "Something merged to main (now \(head.prefix(8))).", wake: .mainMerged) }
+    }
+
     func rename(_ id: UUID, to title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         update(id) { card in
@@ -729,7 +1017,8 @@ final class Board: ObservableObject {
 
     /// Ends the card's session and removes its worktree. Every way a card
     /// leaves the board comes through here.
-    func close(_ id: UUID, archiving: Bool = false) {
+    /// A managed lane's steward hears its card went, unless `tell` is off.
+    func close(_ id: UUID, archiving: Bool = false, tell: Bool = true) {
         let closing = card(id)
         // Archived, it merged. Closed before it shipped, its run came to nothing.
         if let closing {
@@ -789,7 +1078,11 @@ final class Board: ObservableObject {
         try? FileManager.default.removeItem(at: reviewURL(id, .plan))
         // Back to the board, rather than opening (and starting) a neighbour.
         if selectedId == id { selectedId = nil }
+        toldTurns[id] = nil
         save()
+        if tell, let closing {
+            tellSteward(about: closing, archiving ? "“\(displayTitle(closing))” merged and was archived." : "“\(displayTitle(closing))” was closed.")
+        }
         // The repo's last open card may just have gone.
         thinkOfIdeas()
     }
@@ -987,7 +1280,9 @@ final class Board: ObservableObject {
             update(card.id) { $0.sessionId = UUID() }
             card = self.card(card.id) ?? card
         }
-        terminals.start(card, prompt: prompt, env: env, hookPort: port, reviewsDir: reviewsDir.path)
+        // A steward runs `reeve` and nothing else, with its lane's brief.
+        let extra = stewardLane(card.id).flatMap { lane in lane.managed.map { Steward.arguments(laneName: lane.name, steward: $0) } } ?? []
+        terminals.start(card, prompt: prompt, env: env, hookPort: port, reviewsDir: reviewsDir.path, extra: extra)
     }
 
     private func drainStarts() {
@@ -1141,6 +1436,8 @@ final class Board: ObservableObject {
             scheduleClassify(cardId, lastMessage: event.lastAssistantMessage, delay: 1.0)
         }
         updateBadge()
+        // A steward that has finished its turn hears what happened meanwhile.
+        if event.hookEventName == "Stop", let lane = stewardLane(cardId) { deliverInbox(lane.id) }
     }
 
     private func scheduleClassify(_ id: UUID, lastMessage: String?, delay: TimeInterval) {
@@ -1151,6 +1448,7 @@ final class Board: ObservableObject {
             await self?.settleStage(id)
             guard !Task.isCancelled else { return }
             await self?.classify(id, lastMessage: lastMessage)
+            self?.heardTurnEnd(id)
         }
     }
 
@@ -1217,7 +1515,7 @@ final class Board: ObservableObject {
     /// Whether VIBES MODE drives this card: the board's switch, or its own.
     /// Not once it has shipped; after that there is nothing left for it to do.
     func inVibes(_ card: Card) -> Bool {
-        (vibes != nil || card.vibes == true) && card.shippedAt == nil
+        (vibes != nil || card.vibes == true) && card.shippedAt == nil && !card.isSteward
     }
 
     /// The header's switch. On, the board arms for two seconds and goes;
@@ -1912,6 +2210,7 @@ final class Board: ObservableObject {
             return answers
         }
         guard answers.contains(where: { $0 != nil }) else { return }
+        let wasMerged = self.card(id)?.pullRequest?.state == .merged
         let found = PullRequest.belonging(answers.compactMap { $0 }.flatMap { $0 }, owns: owns, tracked: tracked, since: card.createdAt)
         update(id) { card in
             let all = PullRequest.merge(card.pullRequests ?? [], found)
@@ -1921,10 +2220,11 @@ final class Board: ObservableObject {
             if card.hasLivePullRequest, !card.stagePinned { card.stage = .release }
         }
         // Merged, whatever waited on it can go on.
-        if let card = self.card(id), card.pullRequest?.state == .merged {
+        if let card = self.card(id), let pr = card.pullRequest, pr.state == .merged {
             // However it got there: a person may have seen it through.
             settleRun(of: card, .succeeded, "Merged")
             if cards.contains(where: { $0.dependsOnId == id }) { vibesSweep() }
+            if !wasMerged { tellSteward(about: card, "“\(displayTitle(card))” merged: PR #\(pr.number).", wake: .merged) }
         }
     }
 
