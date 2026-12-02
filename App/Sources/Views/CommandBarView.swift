@@ -8,6 +8,8 @@ struct CommandBarField: View {
     @EnvironmentObject var bar: CommandBarRunner
     @State private var text = ""
     @FocusState private var focused: Bool
+    /// The shorter placeholder, where the header is narrow.
+    var short = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -19,7 +21,7 @@ struct CommandBarField: View {
                     .foregroundStyle(focused ? Theme.sky300 : Theme.muted)
                     .frame(width: 14)
             }
-            TextField("", text: $text, prompt: Text("Ask Reeve — add a card, what's in testing?, move a card…").foregroundStyle(Theme.muted.opacity(0.7)))
+            TextField("", text: $text, prompt: Text(short ? "Ask Reeve…" : "Ask Reeve — add a card, what's in testing?, move a card…").foregroundStyle(Theme.muted.opacity(0.7)))
                 .textFieldStyle(.plain)
                 .font(.geist(13))
                 .focused($focused)
@@ -37,7 +39,7 @@ struct CommandBarField: View {
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.ink.opacity(0.9)))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Theme.sky600 : Theme.edge))
-        .frame(minWidth: 220, maxWidth: 520)
+        .frame(minWidth: 200, maxWidth: .infinity)
         .onChange(of: bar.focusTick) { focused = true }
         // Its answer shows over the board, so asking goes back there.
         .onChange(of: focused) { if focused, board.selected != nil { board.dismissOpenCard() } }
