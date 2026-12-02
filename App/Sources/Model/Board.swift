@@ -23,6 +23,8 @@ final class Board: ObservableObject {
     /// Work that starts itself on a cron schedule, each with its runs.
     @Published private(set) var schedules: [Schedule] = []
     @Published var showingSchedules = false
+    /// The usage meter's detail, open under the header.
+    @Published var showingUsage = false
     /// The swimlanes, top to bottom. Never empty.
     @Published private(set) var lanes: [Lane] = [Lane.starter()]
     /// The folders a new card can start in.
@@ -71,6 +73,9 @@ final class Board: ObservableObject {
     /// Where a new card is being named, inline on the board. Nil when none is.
     @Published var composing: NewCardSpot?
     @Published private(set) var environment: ShellEnvironment?
+    /// The person's Claude usage, from the cards' status lines: what the
+    /// header's meter shows.
+    @Published private(set) var usage: UsageLedger
 
     /// The board-wide VIBES MODE switch, and its tally since it was flipped.
     /// Nil is off.
@@ -181,6 +186,7 @@ final class Board: ObservableObject {
         storeURL = dataDir.appendingPathComponent("board.json")
         reviewsDir = dataDir.appendingPathComponent("reviews", isDirectory: true)
         try? FileManager.default.createDirectory(at: reviewsDir, withIntermediateDirectories: true)
+        usage = UsageLedger.load(dataDir: dataDir)
         pickedRepoId = Preferences.store.string(forKey: "newCardRepo").flatMap(UUID.init)
         load()
 
@@ -205,6 +211,7 @@ final class Board: ObservableObject {
                 self.drainStarts()
             }
             server.onEvent = { [weak self] id, body, reply in self?.receive(id, body, reply: reply) }
+            server.onStatusLine = { [weak self] id, body in self?.receiveStatusLine(id, body) }
             server.vibesCards.set(Set(cards.filter(inVibes).map(\.id)))
             server.stewardCards.set(Set(cards.filter(drivenBySteward).map(\.id)))
             server.onGloss = { [weak self] id, body, respond in
@@ -561,6 +568,16 @@ final class Board: ObservableObject {
     /// The text of the card's plan: its file, which may have been edited since
     /// Claude asked for approval, else what the approval carried. A card that
     /// missed the hook finds its plan in the transcript.
+    /// A card's status line: the subscription's limits, or what it has spent.
+    private func receiveStatusLine(_ id: UUID, _ body: Data) {
+        guard let payload = try? StatusLinePayload.decode(body) else { return }
+        var ledger = usage
+        ledger.record(payload, cardId: id)
+        guard ledger != usage else { return }
+        usage = ledger
+        ledger.save(dataDir: dataDir)
+    }
+
     func loadPlan(_ id: UUID) async -> String? {
         guard var card = card(id) else { return nil }
         if card.plan == nil, card.planPath == nil, let transcript = card.transcriptPath {

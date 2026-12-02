@@ -28,7 +28,7 @@ public enum Launch {
             if ["PreToolUse", "PermissionRequest", "PostToolUse"].contains(event) { matcher["matcher"] = "*" }
             hooks[event] = [matcher]
         }
-        var settings: [String: Any] = ["hooks": hooks]
+        var settings: [String: Any] = ["hooks": hooks, "statusLine": ["type": "command", "command": statusLineCommand]]
         if let reviewsDir {
             // `//` makes a rule's path absolute.
             let files = "/" + (reviewsDir.hasSuffix("/") ? reviewsDir : reviewsDir + "/") + "*.json"
@@ -36,6 +36,32 @@ public enum Launch {
         }
         let data = try! JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The status line's command, which `--settings` puts ahead of the
+    /// person's own. It hands a copy of what Claude Code reports to Reeve,
+    /// for the usage meter, without waiting on it, then runs their own status
+    /// line, if they have one, on the same input and shows what it says.
+    static let statusLineCommand = "input=$(cat); "
+        + "[ -n \"$REEVE_HOOK_PORT\" ] && { printf '%s' \"$input\" | curl -s -m 2 --data-binary @- \"http://127.0.0.1:$REEVE_HOOK_PORT/statusline/$REEVE_CARD_ID\" >/dev/null 2>&1 & } ; "
+        + "[ -n \"$REEVE_USER_STATUSLINE\" ] && printf '%s' \"$input\" | sh -c \"$REEVE_USER_STATUSLINE\"; true"
+
+    /// The person's own status line command for a session in `cwd`, as Claude
+    /// Code would pick it: local settings, then the project's, then theirs.
+    public static func userStatusLine(cwd: String, home: String = NSHomeDirectory()) -> String? {
+        let files = [
+            "\(cwd)/.claude/settings.local.json",
+            "\(cwd)/.claude/settings.json",
+            "\(home)/.claude/settings.json",
+        ]
+        for file in files {
+            guard let data = FileManager.default.contents(atPath: file),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let line = json["statusLine"] as? [String: Any] else { continue }
+            guard let command = line["command"] as? String, !command.isEmpty else { return nil }
+            return command
+        }
+        return nil
     }
 
     /// The models a card can be started on, as `--model` aliases.
@@ -98,7 +124,7 @@ public enum Launch {
     /// would make `claude` think it is running inside another Claude Code
     /// session, plus what the hooks need, and `GLOSS_HOST`, so a `gloss open`
     /// in the card shows the page in its Preview tab rather than a window.
-    public static func environment(base: [String: String], hookPort: UInt16, cardId: UUID) -> [String: String] {
+    public static func environment(base: [String: String], hookPort: UInt16, cardId: UUID, userStatusLine: String? = nil) -> [String: String] {
         var env = base.filter { key, _ in
             !(key == "CLAUDECODE" || key.hasPrefix("CLAUDE_CODE_") || key == "CLAUDE_PID" || key == "CLAUDE_EFFORT")
         }
@@ -109,6 +135,7 @@ public enum Launch {
         env["REEVE_HOOK_PORT"] = String(hookPort)
         env["REEVE_CARD_ID"] = cardId.uuidString
         env["GLOSS_HOST"] = Gloss.hostURL(port: hookPort, cardId: cardId)
+        env["REEVE_USER_STATUSLINE"] = userStatusLine
         return env
     }
 }

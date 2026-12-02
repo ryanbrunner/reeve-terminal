@@ -43,7 +43,7 @@ final class Terminals: NSObject, LocalProcessTerminalViewDelegate {
         guard !live.contains(card.id) else { return }
         let claude = env.claudePath ?? "claude"
         let command = Launch.shellCommand(claude, Launch.claudeArguments(for: card, prompt: prompt, reviewsDir: reviewsDir, gloss: env.glossHosts ? env.glossCommand : nil, extra: extra), cliDirectory: Self.cliDirectory)
-        let environment = Launch.environment(base: env.baseEnvironment, hookPort: hookPort, cardId: card.id)
+        let environment = Launch.environment(base: env.baseEnvironment, hookPort: hookPort, cardId: card.id, userStatusLine: Launch.userStatusLine(cwd: card.cwd))
         if view.hasRun {
             view.feed(text: "\r\n\u{1b}[2m─── resuming session ───\u{1b}[0m\r\n")
         }
