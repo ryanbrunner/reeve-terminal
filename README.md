@@ -543,6 +543,8 @@ tab's Approve once the plan dialog is up and logs the mode it lands in.
 repo): it waits for its steward (haiku unless `REEVE_SMOKE_MODEL` says) to
 propose cards, pictures the board, the open steward and the lane's sheet,
 approves one and waits for the steward to start it, then stops managing.
+With `REEVE_SMOKE_DRIVE=1` the steward drives its cards, and the smoke also
+waits for the started card to stop and the steward to push it on.
 
 `REEVE_SMOKE_MODE=repos` checks repos, backlog cards and swimlanes without
 Claude taking a turn: it adds `REEVE_SMOKE_DIR` as a repo, names a card in
