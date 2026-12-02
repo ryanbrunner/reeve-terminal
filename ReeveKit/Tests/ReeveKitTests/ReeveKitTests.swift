@@ -2092,4 +2092,56 @@ import Testing
         let plain = try API.decoder().decode(APILane.self, from: API.encoder().encode(Lane(name: "Web")))
         #expect(plain.lane.name == "Web" && plain.steward == nil)
     }
+
+    @Test func aStewardDrivesItsCardsOnlyWhenAsked() throws {
+        let id = UUID()
+        let old = try API.decoder().decode(Steward.self, from: Data(#"{"goal":"g","stewardId":"\#(id.uuidString)","repoPath":"/r"}"#.utf8))
+        #expect(!old.drives)
+        #expect(try API.decoder().decode(ManageBody.self, from: Data(#"{"goal":"g","repo":"/r","drives":true}"#.utf8)).drives)
+        #expect(EditLaneBody(drives: true).changesBrief)
+
+        let plan = card("Quiet hours", stage: .planning)
+        #expect(Steward.refusal(.acceptPlan, card: plan, cardLane: laneId, steward: steward(), laneId: laneId, laneName: "Alerts", cards: [])?
+            .error == "the person approves plans in Alerts")
+        var driving = steward()
+        driving.drives = true
+        #expect(Steward.refusal(.acceptPlan, card: plan, cardLane: laneId, steward: driving, laneId: laneId, laneName: "Alerts", cards: []) == nil)
+        #expect(Steward.refusal(.acceptPlan, card: plan, cardLane: UUID(), steward: driving, laneId: laneId, laneName: "Alerts", cards: []) != nil)
+        driving.paused = true
+        #expect(Steward.refusal(.acceptPlan, card: plan, cardLane: laneId, steward: driving, laneId: laneId, laneName: "Alerts", cards: []) != nil)
+    }
+
+    @Test func aDrivingStewardIsToldToAnswerAndPushOn() {
+        var driving = steward()
+        let hands = Steward.systemPrompt(laneName: "Alerts", steward: driving)
+        #expect(hands.contains("Never answer a dialog") && !hands.contains("You drive this lane's cards"))
+        driving.drives = true
+        let drives = Steward.systemPrompt(laneName: "Alerts", steward: driving)
+        #expect(drives.contains("You drive this lane's cards") && drives.contains("reeve card plan <card> --accept"))
+        #expect(!drives.contains("Never answer a dialog") && drives.contains("puts up a plan or waits on the person"))
+        #expect(drives.contains("\n- Its questions come to you."))
+    }
+
+    @Test func aDrivenCardsQuestionGoesToItsSteward() throws {
+        let body = #"{"hook_event_name":"PreToolUse","session_id":"s","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which store?","options":[{"label":"SQLite","description":"local"},{"label":"Postgres"}]}]}}"#
+        let event = try HookEvent.decode(Data(body.utf8))
+        let reply = try #require(Steward.reply(to: event))
+        #expect(reply.toSteward && reply.question == "Which store?")
+        #expect(reply.asked == "Which store? One of: SQLite (local); Postgres")
+        let json = try JSONSerialization.jsonObject(with: reply.json) as! [String: Any]
+        let output = json["hookSpecificOutput"] as! [String: Any]
+        #expect(output["permissionDecision"] as? String == "deny")
+        #expect(output["permissionDecisionReason"] as? String == Steward.questionGoesToSteward)
+        #expect(Vibes.reply(to: event).map { !$0.toSteward } == true)
+
+        let said = String(repeating: "a", count: 2_000) + " Which store?"
+        let excerpt = Steward.excerpt(said)
+        #expect(excerpt.hasPrefix("…") && excerpt.hasSuffix("Which store?") && excerpt.count == Steward.lastMessageLimit + 1)
+        #expect(Steward.excerpt(" short ") == "short")
+    }
+
+    @Test func anAPICardCarriesItsLastMessage() throws {
+        let api = APICard(card: card("A"), live: true, starting: false, dialogOpen: false, displayTitle: "A", lastMessage: "Done. Ship it?")
+        #expect(try API.decoder().decode(APICard.self, from: API.encoder().encode(api)).lastMessage == "Done. Ship it?")
+    }
 }

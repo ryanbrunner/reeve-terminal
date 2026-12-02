@@ -84,6 +84,13 @@ public struct HookEvent: Decodable, Sendable {
 
         public struct Question: Decodable, Sendable {
             public let question: String?
+            public let options: [Option]?
+            public let multiSelect: Bool?
+
+            public struct Option: Decodable, Sendable {
+                public let label: String?
+                public let description: String?
+            }
         }
     }
 

@@ -37,18 +37,22 @@ public struct APICard: Codable, Equatable, Sendable {
     public var displayTitle: String
     /// The card it waits on (`dependsOnId`), and how far that one has got.
     public var dependsOn: DependencyLink?
+    /// What Claude said at the end of its last turn, since the app started.
+    public var lastMessage: String?
 
-    public init(card: Card, live: Bool, starting: Bool, dialogOpen: Bool, displayTitle: String, dependsOn: DependencyLink? = nil) {
+    public init(card: Card, live: Bool, starting: Bool, dialogOpen: Bool, displayTitle: String, dependsOn: DependencyLink? = nil,
+                lastMessage: String? = nil) {
         self.card = card
         self.live = live
         self.starting = starting
         self.dialogOpen = dialogOpen
         self.displayTitle = displayTitle
         self.dependsOn = dependsOn
+        self.lastMessage = lastMessage
     }
 
     private enum Extra: String, CodingKey {
-        case live, starting, dialogOpen, displayTitle, dependsOn, pullRequest
+        case live, starting, dialogOpen, displayTitle, dependsOn, lastMessage, pullRequest
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +63,7 @@ public struct APICard: Codable, Equatable, Sendable {
         dialogOpen = try extra.decode(Bool.self, forKey: .dialogOpen)
         displayTitle = try extra.decode(String.self, forKey: .displayTitle)
         dependsOn = try extra.decodeIfPresent(DependencyLink.self, forKey: .dependsOn)
+        lastMessage = try extra.decodeIfPresent(String.self, forKey: .lastMessage)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -69,6 +74,7 @@ public struct APICard: Codable, Equatable, Sendable {
         try extra.encode(dialogOpen, forKey: .dialogOpen)
         try extra.encode(displayTitle, forKey: .displayTitle)
         try extra.encodeIfPresent(dependsOn, forKey: .dependsOn)
+        try extra.encodeIfPresent(lastMessage, forKey: .lastMessage)
         // The one on the badge, worked out from `pullRequests` and not stored,
         // written out for scripts reading the JSON. Worked out again on decode.
         try extra.encodeIfPresent(card.pullRequest, forKey: .pullRequest)
@@ -132,6 +138,8 @@ public struct ManageBody: Codable, Equatable, Sendable {
     /// Nil or empty for an ongoing goal.
     public var doneWhen: String?
     public var autonomy: Steward.Autonomy
+    /// The steward drives its cards (see `Steward.drives`).
+    public var drives: Bool
     public var limit: Int
     public var wakeOn: [Steward.Wake]
     /// The repo the steward reads and files cards in.
@@ -139,11 +147,13 @@ public struct ManageBody: Codable, Equatable, Sendable {
     public var model: String?
     public var effort: String?
 
-    public init(goal: String, doneWhen: String? = nil, autonomy: Steward.Autonomy = .propose, limit: Int = Steward.defaultLimit,
-                wakeOn: [Steward.Wake] = Steward.defaultWakeOn, repo: String, model: String? = nil, effort: String? = nil) {
+    public init(goal: String, doneWhen: String? = nil, autonomy: Steward.Autonomy = .propose, drives: Bool = false,
+                limit: Int = Steward.defaultLimit, wakeOn: [Steward.Wake] = Steward.defaultWakeOn, repo: String,
+                model: String? = nil, effort: String? = nil) {
         self.goal = goal
         self.doneWhen = doneWhen
         self.autonomy = autonomy
+        self.drives = drives
         self.limit = limit
         self.wakeOn = wakeOn
         self.repo = repo
@@ -156,6 +166,7 @@ public struct ManageBody: Codable, Equatable, Sendable {
         goal = try c.decode(String.self, forKey: .goal)
         doneWhen = try c.decodeIfPresent(String.self, forKey: .doneWhen)
         autonomy = try c.decodeIfPresent(Steward.Autonomy.self, forKey: .autonomy) ?? .propose
+        drives = try c.decodeIfPresent(Bool.self, forKey: .drives) ?? false
         limit = try c.decodeIfPresent(Int.self, forKey: .limit) ?? Steward.defaultLimit
         wakeOn = try c.decodeIfPresent([Steward.Wake].self, forKey: .wakeOn) ?? Steward.defaultWakeOn
         repo = try c.decode(String.self, forKey: .repo)
@@ -182,23 +193,25 @@ public struct EditLaneBody: Codable, Equatable, Sendable {
     public var goal: String?
     public var doneWhen: String?
     public var autonomy: Steward.Autonomy?
+    public var drives: Bool?
     public var limit: Int?
     public var wakeOn: [Steward.Wake]?
     public var paused: Bool?
 
     public init(name: String? = nil, goal: String? = nil, doneWhen: String? = nil, autonomy: Steward.Autonomy? = nil,
-                limit: Int? = nil, wakeOn: [Steward.Wake]? = nil, paused: Bool? = nil) {
+                drives: Bool? = nil, limit: Int? = nil, wakeOn: [Steward.Wake]? = nil, paused: Bool? = nil) {
         self.name = name
         self.goal = goal
         self.doneWhen = doneWhen
         self.autonomy = autonomy
+        self.drives = drives
         self.limit = limit
         self.wakeOn = wakeOn
         self.paused = paused
     }
 
     public var changesBrief: Bool {
-        goal != nil || doneWhen != nil || autonomy != nil || limit != nil || wakeOn != nil
+        goal != nil || doneWhen != nil || autonomy != nil || drives != nil || limit != nil || wakeOn != nil
     }
 }
 

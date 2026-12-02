@@ -36,6 +36,7 @@ struct ManagedLaneSheet: View {
     @State private var doneWhen = ""
     @State private var ongoing = false
     @State private var autonomy = Steward.Autonomy.propose
+    @State private var drives = false
     @State private var limit = Steward.defaultLimit
     @State private var wakeOn = Set(Steward.defaultWakeOn)
     @State private var repoId: UUID?
@@ -109,6 +110,18 @@ struct ManagedLaneSheet: View {
                                    "Its cards wait in Backlog with Approve and Dismiss. Nothing starts until you say so.")
                     autonomyChoice(.start, "Reeve starts its own cards",
                                    "It moves them to Design, Planning or In Progress itself, within the limit below.")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Reeve drives its cards", isOn: $drives)
+                        .toggleStyle(.checkbox)
+                        .font(.geist(13))
+                        .foregroundStyle(Theme.text)
+                    Text("VIBES MODE for this lane, with the steward at the wheel: their questions and plans go to it, and it pushes each card on, resumes it and asks for its pull request. Permission prompts and merges stay yours.")
+                        .font(.geist(11))
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 20)
                 }
 
                 HStack(alignment: .top, spacing: 24) {
@@ -245,6 +258,7 @@ struct ManagedLaneSheet: View {
                 doneWhen = managed.doneWhen ?? ""
                 ongoing = managed.ongoing
                 autonomy = managed.autonomy
+                drives = managed.drives
                 limit = managed.limit
                 wakeOn = Set(managed.wakeOn)
             }
@@ -258,7 +272,7 @@ struct ManagedLaneSheet: View {
         switch sheet.purpose {
         case .edit(let id):
             board.editLane(id, EditLaneBody(name: name.trimmed, goal: goal.trimmed, doneWhen: ongoing ? "" : doneWhen.trimmed,
-                                            autonomy: autonomy, limit: limit, wakeOn: wakes))
+                                            autonomy: autonomy, drives: drives, limit: limit, wakeOn: wakes))
         case .manage(let id):
             guard let repo else { return }
             if name.trimmed != board.lane(id)?.name { board.renameLane(id, to: name.trimmed) }
@@ -272,7 +286,7 @@ struct ManagedLaneSheet: View {
     }
 
     private func brief(repo: Repo, wakes: [Steward.Wake]) -> ManageBody {
-        ManageBody(goal: goal.trimmed, doneWhen: ongoing ? nil : doneWhen.trimmed, autonomy: autonomy, limit: limit,
+        ManageBody(goal: goal.trimmed, doneWhen: ongoing ? nil : doneWhen.trimmed, autonomy: autonomy, drives: drives, limit: limit,
                    wakeOn: wakes, repo: repo.path, model: model.nonEmpty, effort: effort.nonEmpty)
     }
 }

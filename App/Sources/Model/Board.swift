@@ -157,6 +157,12 @@ final class Board: ObservableObject {
     /// The turn each lane card last told its steward about, so a turn sorted
     /// twice is heard once.
     private var toldTurns: [UUID: Int] = [:]
+    /// What each card said at the end of its last turn, since launch: what a
+    /// steward that drives it reads.
+    private var lastMessages: [UUID: String] = [:]
+    /// The question a card in a driven lane asked, sent to its steward
+    /// instead, until its turn ends and the steward hears it.
+    private var askedSteward: [UUID: String] = [:]
     /// Looks for schedules that have come due, from once the shell
     /// environment is in.
     private var scheduleTimer: Timer?
@@ -198,6 +204,7 @@ final class Board: ObservableObject {
             }
             server.onEvent = { [weak self] id, body, reply in self?.receive(id, body, reply: reply) }
             server.vibesCards.set(Set(cards.filter(inVibes).map(\.id)))
+            server.stewardCards.set(Set(cards.filter(drivenBySteward).map(\.id)))
             server.onGloss = { [weak self] id, body, respond in
                 guard let self else { return respond("Reeve is closing") }
                 self.hostGloss(id, body, respond: respond)
@@ -801,7 +808,7 @@ final class Board: ObservableObject {
         cards.append(session)
         let done = brief.doneWhen?.trimmingCharacters(in: .whitespacesAndNewlines)
         lanes[i].managed = Steward(goal: brief.goal.trimmingCharacters(in: .whitespacesAndNewlines),
-                                   doneWhen: done?.isEmpty == false ? done : nil, autonomy: brief.autonomy,
+                                   doneWhen: done?.isEmpty == false ? done : nil, autonomy: brief.autonomy, drives: brief.drives,
                                    limit: max(1, brief.limit), wakeOn: brief.wakeOn, stewardId: session.id, repoPath: brief.repo)
         save()
         begin(session.id, prompt: Steward.openingPrompt(laneName: name, hasCards: !cards(inLane: laneId).isEmpty))
@@ -852,6 +859,12 @@ final class Board: ObservableObject {
             if let autonomy = body.autonomy, autonomy != steward.autonomy {
                 steward.autonomy = autonomy
                 told.append(autonomy == .propose ? "New cards wait for the person to approve them from now on" : "You may start cards yourself from now on")
+            }
+            if let drives = body.drives, drives != steward.drives {
+                steward.drives = drives
+                told.append(drives
+                    ? "You drive the lane's cards from now on: their questions and plans come to you, and you push them on"
+                    : "You no longer drive the lane's cards: their questions and plans go to the person")
             }
             if let limit = body.limit.map({ max(1, $0) }), limit != steward.limit {
                 steward.limit = limit
@@ -969,10 +982,17 @@ final class Board: ObservableObject {
         let turn = turns[id, default: 0]
         guard toldTurns[id] != turn else { return }
         toldTurns[id] = turn
-        var line = "“\(displayTitle(card))” ended a turn, in \(card.stage.label)"
+        var line = "“\(displayTitle(card))” (\(CardRef.short(id))) ended a turn, in \(card.stage.label)"
         line += card.summary.map { ": \($0)" } ?? "."
-        if let question = leftQuestions[id] { line += " It asks: \(question)" }
-        tellSteward(about: card, line, wake: .turnEnded)
+        guard drivenBySteward(card) else {
+            if let question = leftQuestions[id] { line += " It asks: \(question)" }
+            tellSteward(about: card, line, wake: .turnEnded)
+            return
+        }
+        // Nobody else is pushing it on: its steward always hears, with what it said.
+        if let asked = askedSteward.removeValue(forKey: id) { line += " It asked you: \(asked)" }
+        if let said = lastMessages[id], !said.isEmpty { line += " It said: \(Steward.excerpt(said))" }
+        tellSteward(about: card, line)
     }
 
     /// Every two minutes, while any lane is managed: its Release cards'
@@ -1079,6 +1099,8 @@ final class Board: ObservableObject {
         // Back to the board, rather than opening (and starting) a neighbour.
         if selectedId == id { selectedId = nil }
         toldTurns[id] = nil
+        lastMessages[id] = nil
+        askedSteward[id] = nil
         save()
         if tell, let closing {
             tellSteward(about: closing, archiving ? "“\(displayTitle(closing))” merged and was archived." : "“\(displayTitle(closing))” was closed.")
@@ -1356,9 +1378,21 @@ final class Board: ObservableObject {
             leftQuestions[cardId] = nil
             leftDone.remove(cardId)
         }
-        if let reply { noteVibesReply(reply, on: before) }
+        if let reply {
+            if reply.toSteward {
+                askedSteward[cardId] = reply.asked ?? reply.question
+            } else {
+                noteVibesReply(reply, on: before)
+            }
+        }
+        if event.hookEventName == "Stop" { lastMessages[cardId] = event.lastAssistantMessage }
+        let dialogWasOpen = dialogOpen.contains(cardId)
         if Vibes.showsPlanDialog(event) {
-            planDialogs.insert(cardId)
+            if planDialogs.insert(cardId).inserted, drivenBySteward(before) {
+                let ref = CardRef.short(cardId)
+                tellSteward(about: before, "“\(displayTitle(before))” (\(ref)) put up a plan for approval. Read it with `reeve card plan \(ref)`, "
+                    + "then approve it with `reeve card plan \(ref) --accept`, or leave it for the person and say why.")
+            }
         } else if event.closesPlanDialog {
             planDialogs.remove(cardId)
             acceptingPlans.remove(cardId)
@@ -1436,6 +1470,13 @@ final class Board: ObservableObject {
             scheduleClassify(cardId, lastMessage: event.lastAssistantMessage, delay: 1.0)
         }
         updateBadge()
+        // A permission prompt in a driven card is the person's to answer, but
+        // its steward should know the card is stuck. A plan is told above.
+        if effect.activity == .needsInput, !dialogWasOpen, event.toolName != "ExitPlanMode", !planDialogs.contains(cardId),
+           let card = card(cardId), drivenBySteward(card) {
+            tellSteward(about: card, "“\(displayTitle(card))” (\(CardRef.short(cardId))) waits on the person"
+                + (card.waitingOn.map { ": \($0)" } ?? ", in its terminal") + ". You can't answer it; it carries on once they do.")
+        }
         // A steward that has finished its turn hears what happened meanwhile.
         if event.hookEventName == "Stop", let lane = stewardLane(cardId) { deliverInbox(lane.id) }
     }
@@ -1515,7 +1556,16 @@ final class Board: ObservableObject {
     /// Whether VIBES MODE drives this card: the board's switch, or its own.
     /// Not once it has shipped; after that there is nothing left for it to do.
     func inVibes(_ card: Card) -> Bool {
-        (vibes != nil || card.vibes == true) && card.shippedAt == nil && !card.isSteward
+        (vibes != nil || card.vibes == true) && card.shippedAt == nil && !card.isSteward && !drivenBySteward(card)
+    }
+
+    /// Whether the steward of the card's lane drives it, in VIBES MODE's
+    /// place: the lane is managed with Drives Its Cards on, and not paused.
+    /// A paused steward hears nothing until it is resumed, so the person
+    /// answers meanwhile.
+    func drivenBySteward(_ card: Card) -> Bool {
+        guard !card.isSteward, let managed = lane(of: card).managed else { return false }
+        return managed.drives && !managed.paused
     }
 
     /// The header's switch. On, the board arms for two seconds and goes;
@@ -1574,7 +1624,10 @@ final class Board: ObservableObject {
     /// sweep once that one merges.
     private func startBacklog() {
         guard vibes != nil, !vibesArming else { return }
-        for card in cards where card.queued == true && !launching.contains(card.id) && !vibesStartFailed.contains(card.id) {
+        // A managed lane's backlog is its steward's to start, within its limit
+        // and once the person approves.
+        for card in cards where card.queued == true && !launching.contains(card.id) && !vibesStartFailed.contains(card.id)
+            && lane(of: card).managed == nil {
             let id = card.id, name = "“\(displayTitle(card))”"
             if let blocker = blocker(of: id) {
                 if vibesHeld.insert(id).inserted { vibes?.note("Holding \(name) · it waits on “\(displayTitle(blocker))”") }
@@ -2337,7 +2390,8 @@ final class Board: ObservableObject {
     /// The card as `reeve` sees it.
     func apiCard(_ card: Card) -> APICard {
         APICard(card: card, live: live.contains(card.id), starting: starting.contains(card.id),
-                dialogOpen: dialogOpen.contains(card.id), displayTitle: displayTitle(card), dependsOn: dependencyLink(card))
+                dialogOpen: dialogOpen.contains(card.id), displayTitle: displayTitle(card), dependsOn: dependencyLink(card),
+                lastMessage: lastMessages[card.id])
     }
 
     // MARK: Persistence
@@ -2406,6 +2460,7 @@ final class Board: ObservableObject {
         try? data.write(to: storeURL, options: .atomic)
         // Every change comes through here, so the hooks never answer off a stale list.
         server?.vibesCards.set(Set(cards.filter(inVibes).map(\.id)))
+        server?.stewardCards.set(Set(cards.filter(drivenBySteward).map(\.id)))
     }
 
     /// The Dock says how many cards are waiting on you.

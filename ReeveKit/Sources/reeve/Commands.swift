@@ -143,14 +143,21 @@ let showVerb = Verb(
 let planVerb = Verb(
     name: "plan",
     usage: """
-    reeve card plan [<card>] [--json]
+    reeve card plan [<card>] [--accept] [--json]
 
     The plan Claude wrote in plan mode, as Markdown. Exits 1 when there is none.
+      --accept  approve the plan Claude Code is asking about, in auto mode, as
+                the Plan tab's Approve does
     """,
-    flags: ["json"]
+    flags: ["accept", "json"]
 ) { args in
     let client = try Client.connect()
     let api = try await client.card(try onlyCard(args))
+    if args.has("accept") {
+        let accepted: APICard = try await client.call("POST", path(api.card.id) + "/accept-plan", body: [String: String]())
+        if args.has("json") { try printJSON(accepted) } else { out("Approved the plan on \(accepted.short)") }
+        return .ok
+    }
     let plan: PlanResponse = try await client.get(path(api.card.id) + "/plan")
     if args.has("json") {
         try printJSON(plan)

@@ -55,6 +55,11 @@ public struct Steward: Codable, Equatable, Hashable, Sendable {
     /// which has no finish line.
     public var doneWhen: String?
     public var autonomy: Autonomy
+    /// The steward stands in for the person with its lane's cards, as VIBES
+    /// MODE does for a card: their questions come to it, it approves their
+    /// plans, and it pushes them on and resumes them. Off, it only files and
+    /// starts them, and their questions wait for the person.
+    public var drives: Bool
     /// How many of the lane's cards may be in Design, Planning or In Progress at once.
     public var limit: Int
     public var wakeOn: [Wake]
@@ -82,11 +87,12 @@ public struct Steward: Codable, Equatable, Hashable, Sendable {
     /// The columns a card is working in, which `limit` counts.
     public static let workingStages: Set<Stage> = [.design, .planning, .inProgress]
 
-    public init(goal: String, doneWhen: String? = nil, autonomy: Autonomy = .propose, limit: Int = defaultLimit,
+    public init(goal: String, doneWhen: String? = nil, autonomy: Autonomy = .propose, drives: Bool = false, limit: Int = defaultLimit,
                 wakeOn: [Wake] = defaultWakeOn, stewardId: UUID = UUID(), repoPath: String) {
         self.goal = goal
         self.doneWhen = doneWhen
         self.autonomy = autonomy
+        self.drives = drives
         self.limit = limit
         self.wakeOn = wakeOn
         self.stewardId = stewardId
@@ -103,6 +109,7 @@ public struct Steward: Codable, Equatable, Hashable, Sendable {
         goal = try c.decode(String.self, forKey: .goal)
         doneWhen = try c.decodeIfPresent(String.self, forKey: .doneWhen)
         autonomy = try c.decodeIfPresent(Autonomy.self, forKey: .autonomy) ?? .propose
+        drives = try c.decodeIfPresent(Bool.self, forKey: .drives) ?? false
         limit = try c.decodeIfPresent(Int.self, forKey: .limit) ?? Self.defaultLimit
         wakeOn = try c.decodeIfPresent([Wake].self, forKey: .wakeOn) ?? Self.defaultWakeOn
         stewardId = try c.decode(UUID.self, forKey: .stewardId)
@@ -221,6 +228,8 @@ extension Steward {
         case reply
         case edit
         case close
+        /// Approve the plan Claude Code is showing: only a steward that drives its cards.
+        case acceptPlan
     }
 
     /// Why the steward of `laneId` may not do `action` to `card`, or nil when
@@ -237,6 +246,8 @@ extension Steward {
         switch action {
         case .close:
             return APIError("a steward can't close cards", detail: "say why it should go with `reeve lane note`, and the person can close it")
+        case .acceptPlan where !steward.drives:
+            return APIError("the person approves plans in \(laneName)", detail: "its steward doesn't drive its cards; leave the plan for them")
         case .move(let lane?) where lane != laneId:
             return APIError("a steward keeps its cards in its own lane", detail: laneName)
         case .restage:
@@ -266,6 +277,48 @@ extension Steward {
     public static func wakeMessage(_ events: [String]) -> String {
         guard events.count > 1 else { return "[Reeve] " + (events.first ?? "Check on the lane.") }
         return "[Reeve] Since your last turn:\n" + events.map { "- \($0)" }.joined(separator: "\n")
+    }
+
+    /// What a card in a lane whose steward drives it hears when it asks with
+    /// `AskUserQuestion`: nobody is at the terminal, and the steward only
+    /// hears once the turn ends.
+    public static let questionGoesToSteward =
+        "Nobody is at this terminal: the steward that runs this card's swimlane answers your questions. " +
+        "Don't ask with this tool. If you can make the call yourself, make it and say what you chose. " +
+        "If you can't, end your turn with the question and its options as the last thing you say; the steward replies with its answer."
+
+    /// What Claude Code is told when a card whose steward drives it asks a
+    /// hook: an `AskUserQuestion` goes to the steward. Nil leaves the hook silent.
+    public static func reply(to event: HookEvent) -> VibesReply? {
+        guard event.hookEventName == "PreToolUse", event.toolName == "AskUserQuestion" else { return nil }
+        let questions = event.toolInput?.questions ?? []
+        return VibesReply(question: questions.compactMap(\.question).first, toSteward: true, asked: asked(questions))
+    }
+
+    /// The questions Claude asked, with their options, as the steward hears them.
+    public static func asked(_ questions: [HookEvent.ToolInput.Question]) -> String? {
+        let lines = questions.compactMap { q -> String? in
+            guard let text = q.question?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            let options = (q.options ?? []).compactMap { option -> String? in
+                guard let label = option.label, !label.isEmpty else { return nil }
+                return option.description.map { "\(label) (\($0))" } ?? label
+            }
+            guard !options.isEmpty else { return text }
+            return text + (q.multiSelect == true ? " Any of: " : " One of: ") + options.joined(separator: "; ")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " / ")
+    }
+
+    /// The most of a card's last message a steward that drives it hears when
+    /// its turn ends: enough to see what it did and what it asks.
+    public static let lastMessageLimit = 1_200
+
+    /// A card's last message cut to `lastMessageLimit`, keeping its end,
+    /// which is where a question goes.
+    public static func excerpt(_ message: String) -> String {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count > lastMessageLimit else { return text }
+        return "…" + text.suffix(lastMessageLimit)
     }
 
     /// A steward's first prompt.
@@ -298,6 +351,21 @@ extension Steward {
         let starting = steward.autonomy == .propose
             ? "New cards wait in Backlog for the person to approve; never try to start one they haven't. Once one is approved, start it with `reeve card move <card> planning` (or `design`, or `in-progress` for small, clear work) when the lane has room."
             : "Start cards yourself with `reeve card move <card> planning` (or `design`, or `in-progress` for small, clear work) when the lane has room."
+        let cardsAsk = steward.drives ? """
+            - You drive this lane's cards: nobody else is watching them. Act for the person, as they would at each card's terminal.
+            - When a card ends a turn, read what it said (the wake message has the end of it; `reeve card show <card> --json` has more, under "lastMessage") and push it on with `reeve card reply <card> "<next step>"`: answer its question, or tell it to build what it planned, test what it built, or fix what doesn't work. Once its work does what its prompt asked, tell it to commit, push and open a pull request.
+            - Its questions come to you. Answer them yourself from the goal and what the cards have done: decide, don't defer. Leave one for the person only when it is theirs alone to settle (money, credentials, deleting things, anything outside the goal), and say so with `reeve lane note`.
+            - When a card puts up a plan for approval, read it with `reeve card plan <card>`. If it does what the card's prompt asked, approve it with `reeve card plan <card> --accept`; if not, leave it for the person and say why with `reeve lane note`.
+            - A card waiting on a permission prompt waits for the person; you can't answer it.
+            - A card that isn't live (after Reeve restarts, say) is resumed with `reeve card run <card>`, or by replying to it.
+            - Reeve refuses a reply to the card the person has open: they're at its terminal.
+            - A card going round in circles: stop pushing it, and leave it for the person with a note.
+            """ : """
+            - A card that asks something in text: answer with `reeve card reply <card> "<answer>"` only when the goal or the person has already settled it; otherwise leave it for the person. Never answer a dialog.
+            """
+        let wakes = steward.drives
+            ? "a card in the lane ends a turn, merges, puts up a plan or waits on the person, or the person approves, moves or closes one"
+            : "a card in the lane ends a turn or merges, or the person approves, moves or closes one"
         let finish = steward.ongoing
             ? "- The goal never finishes. When nothing needs doing, end your turn and wait."
             : "- When \"done when\" holds, run `reeve lane done`, say so, and stop filing cards."
@@ -320,10 +388,10 @@ extension Steward {
         - When a card needs another to land first, say so: `reeve card edit <card> --wait-on <other>`.
         - Once started, a card's column follows its session: you can't move it. When one is in Testing and its work does what its prompt asked, ask it to open a pull request with `reeve card reply <card> "<what to do>"`; it goes to Release with the pull request. Merging is the person's call.
         - Keep the plan current with `reeve lane plan "<step>" "<step>" …`, in order, each step a card's title or work not filed yet. Whenever you add, start or reorder cards, say what you did and why in one line with `reeve lane note "<what, and why>"`.
-        - A card that asks something in text: answer with `reeve card reply <card> "<answer>"` only when the goal or the person has already settled it; otherwise leave it for the person. Never answer a dialog.
-        - You can't close cards, or touch cards outside this lane.
+        \(cardsAsk.trimmingCharacters(in: .newlines))
+        - You can't close or merge cards, or touch cards outside this lane.
         \(finish)
-        - Then end your turn. Reeve wakes you with a message starting "[Reeve]" when a card in the lane ends a turn or merges, or the person approves, moves or closes one.
+        - Then end your turn. Reeve wakes you with a message starting "[Reeve]" when \(wakes).
 
         Keep replies short: what you did, and what you're waiting on.
         """

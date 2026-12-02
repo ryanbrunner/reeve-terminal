@@ -244,7 +244,7 @@ reeve — Reeve Terminal's board from a shell
 Reading
   reeve board [--stage S] [--lane L] [--repo PATH]  every card, column by column
   reeve card show [<card>]                    a card: where it is, what it's doing, its plan
-  reeve card plan [<card>]                    the card's plan, as Markdown
+  reeve card plan [<card>] [--accept]         the card's plan, as Markdown; --accept approves it
   reeve card diff [<card>] [--stat]           what the card has changed since it started
   reeve card worktree [<card>]                the card's worktree path
   reeve card pr [<card>]                      the URL of the card's pull request
@@ -277,7 +277,8 @@ Swimlanes
   reeve lane show [<lane>]                    a lane's goal, steward, plan and log
   reeve lane add <name…> [--goal TEXT (--done-when TEXT | --ongoing)] …
   reeve lane manage <lane> --goal TEXT …      let Reeve run a lane with a steward
-  reeve lane edit [<lane>] [--goal …] [--limit N] …   reeve lane unmanage <lane>
+  reeve lane edit [<lane>] [--goal …] [--drive | --no-drive] [--limit N] …
+  reeve lane unmanage <lane>
   reeve lane pause|resume [<lane>]
   reeve lane plan <step…> [--lane L]          a steward's plan, in order
   reeve lane note <text…> [--lane L]          a line in the lane's log: what, and why
