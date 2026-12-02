@@ -102,6 +102,9 @@ struct StewardPanel: View {
                     section("Rules", edit: true) {
                         VStack(alignment: .leading, spacing: 4) {
                             rule(managed.autonomy == .propose ? "New cards go to Backlog for you to approve" : "Reeve starts its own cards")
+                            if managed.drives {
+                                rule("Drives its cards: answers their questions, approves their plans, pushes them on")
+                            }
                             rule("At most \(managed.limit) card\(managed.limit == 1 ? "" : "s") in Design, Planning or In Progress at once")
                             rule("Wakes when " + wakes(managed))
                             rule(managed.ongoing ? "Keeps going: the goal never finishes" : "Stops and tells you once done holds")

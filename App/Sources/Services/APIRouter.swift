@@ -199,8 +199,24 @@ enum APIRouter {
             guard !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw Failure(status: 400, error: APIError("nothing to send"))
             }
+            // The person may have something half-typed there.
+            if steward != nil, board.selectedId == card.id {
+                board.holdForPerson(card.id)
+                throw Failure(status: 409, error: APIError("the person has “\(board.displayTitle(card))” open",
+                                                           detail: "they're at its terminal; Reeve tells you when they leave it"))
+            }
             let delivered = try board.reply(card.id, text: body.text, force: body.force)
             return .json(ReplyResponse(delivered: delivered, card: board.apiCard(board.card(card.id) ?? card)))
+
+        case let ("POST", "cards"?, id?, "accept-plan"?):
+            let card = try card(id, board)
+            try hold(steward, to: .acceptPlan, card, board)
+            guard board.planDialogs.contains(card.id) else {
+                throw Failure(status: 409, error: APIError("Claude Code isn't asking about a plan",
+                                                           detail: "`reeve card plan` shows the plan; it can be approved once Claude puts it up"))
+            }
+            board.acceptPlan(card.id)
+            return .json(board.apiCard(board.card(card.id) ?? card))
 
         case let ("POST", "cards"?, id?, "open"?):
             let card = try card(id, board)

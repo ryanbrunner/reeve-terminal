@@ -50,6 +50,23 @@ feature parity. What Reeve adds is the board.
     with Approve and Dismiss. Approve lets the steward start one when the
     lane has room; Dismiss closes it. Starting one yourself approves it too.
     Or let it start its own cards.
+  - **Or let it drive them**, VIBES MODE for the lane with the steward at
+    the wheel: Reeve Drives Its Cards in the lane's sheet, or `reeve lane
+    edit --drive`. A card's `AskUserQuestion` goes back to Claude, refused,
+    telling it to decide or to end its turn with the question; the steward
+    hears it, with its options, when the turn ends, along with the end of
+    what the card said (all of it is `lastMessage` in `reeve card show
+    --json`), and answers or pushes it on with `reeve card reply`. A plan put
+    up for approval wakes it at once, to read with `reeve card plan` and
+    approve with `reeve card plan --accept`. It resumes a card that isn't
+    live with `reeve card run`. A permission prompt wakes it too, but stays
+    yours to answer, as does merging. It never types into the card you have
+    open, and hears once you leave it. Every turn end wakes it, whatever its
+    wake settings. After a relaunch it hears which of its cards are asleep,
+    and resumes those with work left, so a driven lane starts its steward
+    without being opened. Board-wide VIBES MODE leaves the lane's cards to
+    it, and never starts a managed lane's backlog either way. Paused, the
+    lane's questions and plans wait for you.
   - **It keeps to its lane.** `reeve` knows a steward by its card
     (`X-Reeve-Caller`, from `REEVE_CARD_ID`) and refuses it anything outside
     its lane, a proposal you haven't approved, more cards in Design, Planning
@@ -431,6 +448,7 @@ wins (a card's terminal always gets this one).
 ```
 reeve board [--stage S] [--lane L] [--repo PATH]  every card, column by column
 reeve card show|plan|diff|worktree|pr [<card>]
+reeve card plan <card> --accept             approve the plan Claude Code is asking about
 reeve card add [<title…>] [--prompt TEXT] [--mode plan|design|build|backlog] [--lane L] [--cwd DIR] [--model M] [--effort E]
 reeve card edit <card> [--title TITLE | --no-title] [--vibes | --no-vibes] [--wait-on CARD | --no-wait-on]
 reeve card move <card> [<stage>] [--lane L] [--in-folder]
@@ -525,6 +543,8 @@ tab's Approve once the plan dialog is up and logs the mode it lands in.
 repo): it waits for its steward (haiku unless `REEVE_SMOKE_MODEL` says) to
 propose cards, pictures the board, the open steward and the lane's sheet,
 approves one and waits for the steward to start it, then stops managing.
+With `REEVE_SMOKE_DRIVE=1` the steward drives its cards, and the smoke also
+waits for the started card to stop and the steward to push it on.
 
 `REEVE_SMOKE_MODE=repos` checks repos, backlog cards and swimlanes without
 Claude taking a turn: it adds `REEVE_SMOKE_DIR` as a repo, names a card in

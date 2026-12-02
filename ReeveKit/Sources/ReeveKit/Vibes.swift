@@ -136,13 +136,21 @@ public enum Vibes {
 }
 
 /// What VIBES MODE told Claude Code in answer to a hook: an `AskUserQuestion`
-/// refused, with an instruction to decide for itself.
+/// refused, with an instruction to decide for itself. Or, for a card in a lane
+/// whose steward drives it, refused with an instruction to leave the question
+/// in its last message for the steward to answer.
 public struct VibesReply: Equatable, Sendable {
     /// What Claude asked.
     public var question: String?
+    /// The question went to the lane's steward rather than back to Claude.
+    public var toSteward: Bool
+    /// Every question Claude asked, with its options, for the steward.
+    public var asked: String?
 
-    public init(question: String?) {
+    public init(question: String?, toSteward: Bool = false, asked: String? = nil) {
         self.question = question
+        self.toSteward = toSteward
+        self.asked = asked
     }
 
     /// The hook's output, as Claude Code reads it from stdout.
@@ -150,7 +158,7 @@ public struct VibesReply: Equatable, Sendable {
         let output: [String: Any] = ["hookSpecificOutput": [
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": Vibes.noOneHome,
+            "permissionDecisionReason": toSteward ? Steward.questionGoesToSteward : Vibes.noOneHome,
         ]]
         return try! JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])
     }

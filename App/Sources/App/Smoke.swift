@@ -657,8 +657,9 @@ enum Smoke {
 
         board.addRepo(path: dir)
         let goal = env["REEVE_SMOKE_PROMPT"] ?? "The repo's README says in one paragraph what the project is for"
+        let drive = env["REEVE_SMOKE_DRIVE"] == "1"
         let lane = board.addManagedLane(named: "Smoke lane", ManageBody(
-            goal: goal, doneWhen: "The README has that paragraph", limit: 1, repo: dir,
+            goal: goal, doneWhen: "The README has that paragraph", drives: drive, limit: 1, repo: dir,
             model: env["REEVE_SMOKE_MODEL"] ?? "haiku", effort: env["REEVE_SMOKE_EFFORT"]))
         guard let managed = lane.managed else { check(false, "the lane is managed"); return done() }
         check(board.card(managed.stewardId)?.isSteward == true, "the steward is a card of its own")
@@ -706,6 +707,19 @@ enum Smoke {
             let started = await wait("the steward to start the approved card", seconds: 180) { board.card(first.id)?.queued == nil }
             check(started, "the steward started the approved card")
             await picture("5-approved")
+            if drive, started {
+                // Nobody else is at the wheel: once the card stops, for a
+                // plan or at the end of a turn, the steward pushes it on.
+                var stopped = false
+                let pushed = await wait("the steward to drive the card on", seconds: 600) {
+                    guard let card = board.card(first.id) else { return false }
+                    if card.activity == .needsReview || card.activity == .needsInput { stopped = true }
+                    return stopped && card.activity == .running
+                }
+                check(pushed, "the steward drove the card on once it stopped")
+                for entry in (board.lane(lane.id)?.managed?.log ?? []).reversed() { log("steward: \(entry.text)") }
+                await picture("5b-driven")
+            }
         }
 
         board.unmanage(lane.id)

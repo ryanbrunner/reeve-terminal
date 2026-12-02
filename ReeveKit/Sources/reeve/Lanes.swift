@@ -18,6 +18,7 @@ private func manageBody(_ args: Arguments, required: Bool) throws -> ManageBody?
         for option in ["done-when", "autonomy", "limit", "wake", "repo", "model", "effort"] where args.value(option) != nil {
             throw UsageError("--\(option) needs --goal")
         }
+        if args.has("drive") { throw UsageError("--drive needs --goal") }
         return nil
     }
     let doneWhen = try doneWhen(args)
@@ -31,7 +32,7 @@ private func manageBody(_ args: Arguments, required: Bool) throws -> ManageBody?
         throw UsageError("unknown effort “\(effort)”: \(Launch.efforts.joined(separator: ", "))")
     }
     return ManageBody(goal: goal, doneWhen: doneWhen ?? nil, autonomy: try autonomy(args) ?? .propose,
-                      limit: try limit(args) ?? Steward.defaultLimit, wakeOn: try wakes(args) ?? Steward.defaultWakeOn,
+                      drives: try drives(args) ?? false, limit: try limit(args) ?? Steward.defaultLimit, wakeOn: try wakes(args) ?? Steward.defaultWakeOn,
                       repo: repo, model: args.value("model"), effort: args.value("effort"))
 }
 
@@ -49,6 +50,16 @@ private func autonomy(_ args: Arguments) throws -> Steward.Autonomy? {
     guard let given = args.value("autonomy") else { return nil }
     guard let autonomy = Steward.Autonomy(rawValue: given) else { throw UsageError("unknown autonomy “\(given)”: propose or start") }
     return autonomy
+}
+
+/// `--drive` or `--no-drive`: whether the steward drives its cards, or nil for neither.
+private func drives(_ args: Arguments) throws -> Bool? {
+    switch (args.has("drive"), args.has("no-drive")) {
+    case (true, true): throw UsageError("--drive or --no-drive, not both")
+    case (true, false): return true
+    case (false, true): return false
+    case (false, false): return nil
+    }
 }
 
 private func limit(_ args: Arguments) throws -> Int? {
@@ -74,6 +85,8 @@ private let managingOptions = """
       --repo DIR                 the repo the steward files cards in (default: here)
       --autonomy propose|start   propose: its cards wait for your approval (default);
                                  start: it starts them itself
+      --drive                    it drives its cards as VIBES MODE would: their questions
+                                 and plans go to it, and it pushes them on and resumes them
       --limit N                  cards in design, planning or in-progress at once (default 2)
       --wake turn,merge,main     what wakes it: a lane card's turn ending, one merging,
                                  anything merging to main (default turn,merge)
@@ -90,7 +103,9 @@ private func describe(_ api: APILane) -> String {
         ["Goal", managed.goal],
         ["Done when", managed.doneWhen ?? "ongoing"],
         ["Steward", api.steward.map { "\($0.state.rawValue) · \($0.line)" } ?? "?"],
-        ["Rules", "\(managed.autonomy == .propose ? "you approve its cards" : "starts its own cards"), at most \(managed.limit) working"],
+        ["Rules", "\(managed.autonomy == .propose ? "you approve its cards" : "starts its own cards"), "
+            + (managed.drives ? "drives them, " : "")
+            + "at most \(managed.limit) working"],
         ["Repo", managed.repoPath],
     ]
     if let session = api.session { facts.append(["Session", session.short]) }
@@ -155,7 +170,7 @@ let laneAddVerb = Verb(
     files and starts cards in it toward the goal.
     \(managingOptions)
     """,
-    valued: managingValued, flags: ["ongoing", "json"]
+    valued: managingValued, flags: ["ongoing", "drive", "json"]
 ) { args in
     let name = args.positionals.joined(separator: " ").trimmingCharacters(in: .whitespaces)
     guard !name.isEmpty else { throw UsageError("what is it called?") }
@@ -173,15 +188,15 @@ let laneEditVerb = Verb(
     name: "edit",
     usage: """
     reeve lane edit [<lane>] [--name NAME] [--goal TEXT] [--done-when TEXT | --ongoing]
-                    [--autonomy propose|start] [--limit N] [--wake …] [--json]
+                    [--autonomy propose|start] [--drive | --no-drive] [--limit N] [--wake …] [--json]
 
     Renames a lane, or changes a managed one's brief. Its steward is told.
     """,
-    valued: ["name", "goal", "done-when", "autonomy", "limit", "wake"], flags: ["ongoing", "json"]
+    valued: ["name", "goal", "done-when", "autonomy", "limit", "wake"], flags: ["ongoing", "drive", "no-drive", "json"]
 ) { args in
     guard args.positionals.count <= 1 else { throw UsageError("one lane at a time") }
     var body = EditLaneBody(name: args.value("name"), goal: args.value("goal"), autonomy: try autonomy(args),
-                            limit: try limit(args), wakeOn: try wakes(args))
+                            drives: try drives(args), limit: try limit(args), wakeOn: try wakes(args))
     if let done = try doneWhen(args) { body.doneWhen = done ?? "" }
     guard body.name != nil || body.changesBrief else { throw UsageError("nothing to change") }
     let client = try Client.connect()
@@ -200,7 +215,7 @@ let laneManageVerb = Verb(
     and works toward the goal.
     \(managingOptions)
     """,
-    valued: managingValued, flags: ["ongoing", "json"]
+    valued: managingValued, flags: ["ongoing", "drive", "json"]
 ) { args in
     guard args.positionals.count == 1 else { throw UsageError("which lane?") }
     let client = try Client.connect()

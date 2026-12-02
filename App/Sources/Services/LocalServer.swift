@@ -10,8 +10,8 @@ import ReeveKit
 /// and answer go to `onEvent` on the main queue.
 ///
 /// The answer is the hook's output. It is empty (204) unless the card is in
-/// VIBES MODE and Claude is asking something VIBES MODE answers; then it is the
-/// JSON that answers it; or Claude is editing a review file, and the answer
+/// VIBES MODE, or in a lane whose steward drives it, and Claude is asking
+/// something with `AskUserQuestion`; then it is the JSON that answers it; or Claude is editing a review file, and the answer
 /// lets it, plan mode or not. Decided here, on the server's own queue, from
 /// `vibesCards` and `reviewsDir`: a hook waits on this reply, and the main
 /// thread may be busy.
@@ -33,6 +33,9 @@ final class LocalServer {
     var onEvent: ((_ cardId: UUID, _ body: Data, _ reply: VibesReply?) -> Void)?
     /// The cards VIBES MODE answers for. The board keeps it up to date.
     let vibesCards = LockedSet()
+    /// The cards in a lane whose steward drives them: their questions go to
+    /// the steward. The board keeps it up to date.
+    let stewardCards = LockedSet()
     /// Where the cards' review files are, which Claude may always edit.
     private let reviewsDir: String
     /// Answers with an error to say why not, or nil once the session is up.
@@ -103,7 +106,8 @@ final class LocalServer {
             let body = request.body
             let event = try? HookEvent.decode(body)
             let reply = id.flatMap { id in
-                self.vibesCards.contains(id) ? event.flatMap(Vibes.reply(to:)) : nil
+                self.stewardCards.contains(id) ? event.flatMap(Steward.reply(to:))
+                    : self.vibesCards.contains(id) ? event.flatMap(Vibes.reply(to:)) : nil
             }
             let answer = reply?.json ?? event.flatMap { ReviewFile.permission(for: $0, reviewsDir: self.reviewsDir) }
             send(answer.map { HTTPResponse(status: 200, body: $0) } ?? HTTPResponse(status: 204), on: connection)
