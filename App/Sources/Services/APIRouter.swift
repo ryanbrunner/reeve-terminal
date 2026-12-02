@@ -201,8 +201,9 @@ enum APIRouter {
             }
             // The person may have something half-typed there.
             if steward != nil, board.selectedId == card.id {
+                board.holdForPerson(card.id)
                 throw Failure(status: 409, error: APIError("the person has “\(board.displayTitle(card))” open",
-                                                           detail: "they're at its terminal; leave it to them, and Reeve tells you when its turn ends"))
+                                                           detail: "they're at its terminal; Reeve tells you when they leave it"))
             }
             let delivered = try board.reply(card.id, text: body.text, force: body.force)
             return .json(ReplyResponse(delivered: delivered, card: board.apiCard(board.card(card.id) ?? card)))

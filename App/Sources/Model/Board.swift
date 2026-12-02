@@ -163,6 +163,8 @@ final class Board: ObservableObject {
     /// The question a card in a driven lane asked, sent to its steward
     /// instead, until its turn ends and the steward hears it.
     private var askedSteward: [UUID: String] = [:]
+    /// Cards a steward was refused a reply to while the person had them open.
+    private var heldForPerson: Set<UUID> = []
     /// Looks for schedules that have come due, from once the shell
     /// environment is in.
     private var scheduleTimer: Timer?
@@ -224,8 +226,13 @@ final class Board: ObservableObject {
             self.environment = env
             self.drainStarts()
             for card in self.cards { self.refreshPullRequest(card.id) }
-            // What stewards were told before a quit, they hear now.
-            for lane in self.lanes where lane.managed != nil { self.deliverInbox(lane.id) }
+            // A steward that drives its cards hears which ones slept through
+            // the relaunch, to resume them; and what stewards were told
+            // before a quit, they hear now.
+            for lane in self.lanes where lane.managed != nil {
+                self.tellAsleep(lane.id)
+                self.deliverInbox(lane.id)
+            }
             self.watchStewards()
             self.startSchedules()
         }
@@ -496,6 +503,7 @@ final class Board: ObservableObject {
         selectedId = id
         // A steward left for one of its cards hears what it missed.
         if let leaving, leaving != id, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
+        if let leaving, leaving != id { personLeft(leaving) }
         cameBackFrom = nil
         refreshPullRequest(id)
         // What it waits on may have merged since the board last asked.
@@ -521,6 +529,7 @@ final class Board: ObservableObject {
         selectedId = nil
         save()
         if let leaving, let lane = stewardLane(leaving) { deliverInbox(lane.id) }
+        if let leaving { personLeft(leaving) }
         // Nobody is typing into it any more, so VIBES MODE can.
         vibesSweep()
     }
@@ -975,6 +984,29 @@ final class Board: ObservableObject {
         updateSteward(laneId) { $0.inbox = [] }
     }
 
+    /// After a relaunch every card sleeps until someone opens it. A steward
+    /// that drives its lane's cards is the someone: it hears which started
+    /// ones are asleep, and resumes those with work left.
+    private func tellAsleep(_ laneId: UUID) {
+        let asleep = cards(inLane: laneId).filter {
+            drivenBySteward($0) && $0.queued != true && $0.hasConversation && $0.shippedAt == nil && !live.contains($0.id)
+        }
+        guard !asleep.isEmpty else { return }
+        let names = asleep.map { "“\(displayTitle($0))” (\(CardRef.short($0.id)), \($0.stage.label))" }.joined(separator: ", ")
+        tellSteward(laneId, "Reeve restarted, and these cards are asleep: \(names). Resume the ones with work left with `reeve card run <card>`, or reply to them.")
+    }
+
+    /// A steward's reply was refused because the person had the card open:
+    /// once they leave it, the steward hears it is free again.
+    func holdForPerson(_ id: UUID) {
+        heldForPerson.insert(id)
+    }
+
+    private func personLeft(_ id: UUID) {
+        guard heldForPerson.remove(id) != nil, let card = card(id) else { return }
+        tellSteward(about: card, "The person left “\(displayTitle(card))” (\(CardRef.short(id))); you can reply to it now.")
+    }
+
     /// A lane card's turn ended and was sorted: its steward hears where it
     /// got to, once a turn.
     private func heardTurnEnd(_ id: UUID) {
@@ -990,7 +1022,8 @@ final class Board: ObservableObject {
             return
         }
         // Nobody else is pushing it on: its steward always hears, with what it said.
-        if let asked = askedSteward.removeValue(forKey: id) { line += " It asked you: \(asked)" }
+        // It may have made the call itself after all; what it said settles that.
+        if let asked = askedSteward.removeValue(forKey: id) { line += " It tried to ask: \(asked)" }
         if let said = lastMessages[id], !said.isEmpty { line += " It said: \(Steward.excerpt(said))" }
         tellSteward(about: card, line)
     }
@@ -1101,6 +1134,7 @@ final class Board: ObservableObject {
         toldTurns[id] = nil
         lastMessages[id] = nil
         askedSteward[id] = nil
+        heldForPerson.remove(id)
         save()
         if tell, let closing {
             tellSteward(about: closing, archiving ? "“\(displayTitle(closing))” merged and was archived." : "“\(displayTitle(closing))” was closed.")
@@ -1556,7 +1590,9 @@ final class Board: ObservableObject {
     /// Whether VIBES MODE drives this card: the board's switch, or its own.
     /// Not once it has shipped; after that there is nothing left for it to do.
     func inVibes(_ card: Card) -> Bool {
-        (vibes != nil || card.vibes == true) && card.shippedAt == nil && !card.isSteward && !drivenBySteward(card)
+        (vibes != nil || card.vibes == true) && card.shippedAt == nil && !card.isSteward
+            // Its steward's to drive, or, paused, the person's.
+            && lane(of: card).managed?.drives != true
     }
 
     /// Whether the steward of the card's lane drives it, in VIBES MODE's

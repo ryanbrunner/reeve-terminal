@@ -61,9 +61,12 @@ feature parity. What Reeve adds is the board.
     approve with `reeve card plan --accept`. It resumes a card that isn't
     live with `reeve card run`. A permission prompt wakes it too, but stays
     yours to answer, as does merging. It never types into the card you have
-    open. Board-wide VIBES MODE leaves the lane's cards to it, and never
-    starts a managed lane's backlog either way. Paused, the lane's questions
-    and plans wait for you.
+    open, and hears once you leave it. Every turn end wakes it, whatever its
+    wake settings. After a relaunch it hears which of its cards are asleep,
+    and resumes those with work left, so a driven lane starts its steward
+    without being opened. Board-wide VIBES MODE leaves the lane's cards to
+    it, and never starts a managed lane's backlog either way. Paused, the
+    lane's questions and plans wait for you.
   - **It keeps to its lane.** `reeve` knows a steward by its card
     (`X-Reeve-Caller`, from `REEVE_CARD_ID`) and refuses it anything outside
     its lane, a proposal you haven't approved, more cards in Design, Planning

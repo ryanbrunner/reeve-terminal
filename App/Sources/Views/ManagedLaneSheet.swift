@@ -137,6 +137,8 @@ struct ManagedLaneSheet: View {
                     VStack(alignment: .leading, spacing: 4) {
                         SectionLabel(text: "Reeve wakes when")
                         wakeToggle(.turnEnded, "A card in the lane ends a turn")
+                            .disabled(drives)
+                            .help(drives ? "A steward that drives its cards always hears when one ends a turn" : "")
                         wakeToggle(.merged, "A card in the lane merges")
                         wakeToggle(.mainMerged, "Anything merges to main")
                     }
