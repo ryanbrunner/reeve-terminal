@@ -46,6 +46,10 @@ enum Smoke {
             Task { await runDesignFlow(board: board, out: out, dir: dir, brief: brief) }
             return
         }
+        if env["REEVE_SMOKE_MODE"] == "usage" {
+            Task { await runUsage(board: board, out: out) }
+            return
+        }
         if env["REEVE_SMOKE_MODE"] == "repos" {
             Task { await runRepos(board: board, out: out, dir: dir) }
             return
@@ -1177,6 +1181,67 @@ enum Smoke {
         for card in board.cards where card.scheduleId == schedule.id { board.close(card.id) }
         try? await Task.sleep(for: .seconds(3))
         done()
+    }
+
+    /// The header's usage meter: posts status line reports to Reeve's own
+    /// server as a card's would, then pictures the header at a few widths in
+    /// each state, and the detail open, one picture per window.
+    private static func runUsage(board: Board, out: String) async {
+        func log(_ line: String) { FileHandle.standardError.write(Data(("reeve smoke: " + line + "\n").utf8)) }
+        func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        while ServerInfo.read(dataDir: board.dataDirectory) == nil { await wait(0.2) }
+        guard let info = ServerInfo.read(dataDir: board.dataDirectory), let window = NSApp.windows.first(where: { $0.isVisible }) else { return }
+        let card = UUID()
+        func post(_ json: String) async {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(info.port)/statusline/\(card.uuidString)")!)
+            request.httpMethod = "POST"
+            request.httpBody = Data(json.utf8)
+            let status = ((try? await URLSession.shared.data(for: request))?.1 as? HTTPURLResponse)?.statusCode
+            log("posted \(json.prefix(60))… → \(status.map(String.init) ?? "no answer")")
+        }
+        func widths(_ name: String) async {
+            for width in [1320.0, 1100, 980, 880, 720] {
+                var frame = window.frame
+                frame.size.width = width
+                window.setFrame(frame, display: true)
+                await wait(0.5)
+                log("\(name) at \(width): window is \(window.frame.width)")
+                snapshot(to: "\(out)/\(name)-\(Int(width)).png", window: window)
+            }
+        }
+        func detail(_ name: String) async {
+            var frame = window.frame
+            frame.size.width = 1320
+            window.setFrame(frame, display: true)
+            await wait(0.4)
+            board.showingUsage = true
+            await wait(0.8)
+            for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
+                snapshot(to: "\(out)/\(name)-detail-\(i).png", window: w)
+            }
+            board.showingUsage = false
+            await wait(0.4)
+        }
+        let soon = Int(Date().timeIntervalSince1970) + 2 * 3600 + 12 * 60
+        let monday = Int(Date().timeIntervalSince1970) + 4 * 86400
+        await widths("unknown")
+        await post(#"{"session_id":"s1","cost":{"total_cost_usd":1.942}}"#)
+        await post(#"{"session_id":"s2","cost":{"total_cost_usd":2.276}}"#)
+        await wait(0.3)
+        await widths("spend")
+        await detail("spend")
+        for (name, session, week) in [("plenty", 62, 38), ("low", 86, 41), ("limit", 100, 44)] {
+            await post(#"{"session_id":"s3","rate_limits":{"five_hour":{"used_percentage":\#(session),"resets_at":\#(soon)},"seven_day":{"used_percentage":\#(week),"resets_at":\#(monday)}}}"#)
+            await wait(0.3)
+            await widths(name)
+            if name != "limit" { await detail(name) }
+        }
+        await post(#"{"session_id":"s4","rate_limits":{"spend_limit":{"used_percentage":62.8,"resets_at":\#(monday),"used_usd":314.12,"limit_usd":500,"period":"monthly"}}}"#)
+        await wait(0.3)
+        await widths("spendlimit")
+        await detail("spendlimit")
+        log("done")
+        NSApp.terminate(nil)
     }
 
     private static func snapshot(to path: String, window: NSWindow? = nil) {

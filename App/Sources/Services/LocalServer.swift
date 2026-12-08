@@ -16,6 +16,9 @@ import ReeveKit
 /// `vibesCards` and `reviewsDir`: a hook waits on this reply, and the main
 /// thread may be busy.
 ///
+/// A card's status line posts to `/statusline/<card>`, which goes to
+/// `onStatusLine`, for the usage meter.
+///
 /// A card's `gloss open` posts to `/gloss/<card>` (its `GLOSS_HOST`) to have
 /// the page shown in the card's Preview tab. That one waits for `onGloss` to
 /// answer, once the session is up, since `gloss open` reports it right after.
@@ -31,6 +34,8 @@ final class LocalServer {
     private(set) var port: UInt16?
     var onReady: ((UInt16) -> Void)?
     var onEvent: ((_ cardId: UUID, _ body: Data, _ reply: VibesReply?) -> Void)?
+    /// A card's status line reported what Claude Code knows of usage.
+    var onStatusLine: ((_ cardId: UUID, _ body: Data) -> Void)?
     /// The cards VIBES MODE answers for. The board keeps it up to date.
     let vibesCards = LockedSet()
     /// The cards in a lane whose steward drives them: their questions go to
@@ -113,6 +118,15 @@ final class LocalServer {
             send(answer.map { HTTPResponse(status: 200, body: $0) } ?? HTTPResponse(status: 204), on: connection)
             if let id {
                 DispatchQueue.main.async { self.onEvent?(id, body, reply) }
+            }
+            return
+        }
+        // The status line's report, for the usage meter. Nothing to answer.
+        if request.method == "POST", request.path.hasPrefix("/statusline/") {
+            send(HTTPResponse(status: 204), on: connection)
+            if let id = UUID(uuidString: String(request.path.dropFirst("/statusline/".count))) {
+                let body = request.body
+                DispatchQueue.main.async { self.onStatusLine?(id, body) }
             }
             return
         }

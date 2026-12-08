@@ -295,12 +295,14 @@ struct RunningRail: View {
 
 struct PrimaryButtonStyle: ButtonStyle {
     var height: CGFloat = 28
+    /// As wide as it is tall, for an icon.
+    var square = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.geist(13, .medium))
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, 12)
-            .frame(height: height)
+            .padding(.horizontal, square ? 0 : 12)
+            .frame(width: square ? height : nil, height: height)
             .background(RoundedRectangle(cornerRadius: 6).fill(configuration.isPressed ? Theme.sky600 : Theme.sky700))
             .contentShape(Rectangle())
     }
@@ -308,11 +310,12 @@ struct PrimaryButtonStyle: ButtonStyle {
 
 struct SecondaryButtonStyle: ButtonStyle {
     var height: CGFloat = 28
+    var horizontalPadding: CGFloat = 12
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.geist(13))
             .foregroundStyle(Theme.muted)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, horizontalPadding)
             .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 6).fill(configuration.isPressed ? Theme.edge : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.edge))

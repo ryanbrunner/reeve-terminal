@@ -86,43 +86,67 @@ private struct Header: View {
 
     var body: some View {
         let vibes = board.vibes != nil
-        HStack(spacing: 10) {
-            Glyph(height: 18, vibes: vibes)
-            Wordmark(vibes: vibes)
-            Tallies()
-                .padding(.leading, 8)
-            Spacer(minLength: 16)
-            CommandBarField()
-            Spacer(minLength: 16)
-            // What happened while you were not being asked. Said once, on the
-            // way out, and then gone.
-            if let toast = board.vibesToast {
-                Text(toast)
-                    .font(.mono(11))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .transition(.opacity)
+        GeometryReader { geo in
+            let tier = HeaderTier(width: geo.size.width)
+            HStack(spacing: 10) {
+                Glyph(height: 18, vibes: vibes)
+                Wordmark(vibes: vibes)
+                Tallies(mostUrgentOnly: tier == .minimum)
+                    .padding(.leading, 8)
+                    .fixedSize()
+                // The search takes what the rest leaves.
+                CommandBarField(short: tier != .full)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 6)
+                // What happened while you were not being asked. Said once, on the
+                // way out, and then gone.
+                if let toast = board.vibesToast, tier == .full {
+                    Text(toast)
+                        .font(.mono(11))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .transition(.opacity)
+                }
+                UsageMeter(usage: board.usage, size: tier.usageSize)
+                    .fixedSize()
+                if tier.overflows {
+                    HeaderOverflow(vibes: vibes)
+                    Button { board.writeNewCard() } label: {
+                        Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(PrimaryButtonStyle(height: 28, square: true))
+                    .help("New Card")
+                    .accessibilityLabel("New Card")
+                } else {
+                    // Quiet until it is hovered: the one control here that changes
+                    // what Reeve is rather than what it shows.
+                    VibesSwitch(on: vibes) { toggleVibes() }
+                        .fixedSize()
+                    let scheduled = board.schedules.filter(\.enabled).count
+                    if tier == .full {
+                        Button(scheduled == 0 ? "Schedules" : "Schedules \(scheduled)") { board.showingSchedules = true }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .help("Work that starts itself on a schedule")
+                            .fixedSize()
+                        Button(board.archive.isEmpty ? "Archive" : "Archive \(board.archive.count)") { board.showingArchive = true }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .fixedSize()
+                    } else {
+                        IconCountButton(symbol: "clock", count: scheduled, label: "Schedules") { board.showingSchedules = true }
+                            .help("Work that starts itself on a schedule")
+                        IconCountButton(symbol: "archivebox", count: board.archive.count, label: "Archive") { board.showingArchive = true }
+                    }
+                    Button("New Card") { board.writeNewCard() }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .fixedSize()
+                }
             }
-            // Quiet until it is hovered: the one control here that changes
-            // what Reeve is rather than what it shows.
-            // VIBES MODE plays out on the board, so it goes there to watch.
-            VibesSwitch(on: vibes) {
-                if board.selected != nil { board.dismissOpenCard() }
-                board.toggleVibes()
-            }
-            let scheduled = board.schedules.filter(\.enabled).count
-            Button(scheduled == 0 ? "Schedules" : "Schedules \(scheduled)") { board.showingSchedules = true }
-                .buttonStyle(SecondaryButtonStyle())
-                .help("Work that starts itself on a schedule")
-            Button(board.archive.isEmpty ? "Archive" : "Archive \(board.archive.count)") { board.showingArchive = true }
-                .buttonStyle(SecondaryButtonStyle())
-            Button("New Card") { board.writeNewCard() }
-                .buttonStyle(PrimaryButtonStyle())
+            // Clear of the traffic lights, which sit over the header.
+            .padding(.leading, 84)
+            .padding(.trailing, 14)
+            .frame(width: geo.size.width, height: Self.height)
         }
-        // Clear of the traffic lights, which sit over the header.
-        .padding(.leading, 84)
-        .padding(.trailing, 14)
         .frame(height: Self.height)
         .background(vibes ? Vibe.ground.opacity(0.85) : .clear)
         .overlay(alignment: .bottom) {
@@ -134,6 +158,88 @@ private struct Header: View {
         }
         .zIndex(1)
         .animation(.easeOut(duration: 0.35), value: board.vibesToast)
+    }
+
+    /// VIBES MODE plays out on the board, so it goes there to watch.
+    private func toggleVibes() {
+        if board.selected != nil { board.dismissOpenCard() }
+        board.toggleVibes()
+    }
+}
+
+/// How much of the header fits, by the window's width. Narrower, the usage
+/// meter shows one window, Schedules and Archive become icons, then they and
+/// VIBES MODE go into ⋯ and New Card becomes +. The wordmark, the search,
+/// the usage number and New Card are always there.
+enum HeaderTier: Equatable {
+    case full, medium, compact, minimum
+
+    init(width: CGFloat) {
+        switch width {
+        case 1200...: self = .full
+        case 880..<1200: self = .medium
+        case 720..<880: self = .compact
+        default: self = .minimum
+        }
+    }
+
+    var overflows: Bool { self == .compact || self == .minimum }
+
+    var usageSize: UsageMeter.Size {
+        switch self {
+        case .full: .full
+        case .medium, .compact: .single
+        case .minimum: .number
+        }
+    }
+}
+
+/// A secondary button squeezed to an icon and its count.
+private struct IconCountButton: View {
+    let symbol: String
+    let count: Int
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                if count > 0 { Text("\(count)").font(.mono(11)) }
+            }
+        }
+        .buttonStyle(SecondaryButtonStyle(horizontalPadding: 8))
+        .accessibilityLabel(count > 0 ? "\(label), \(count)" : label)
+        .fixedSize()
+    }
+}
+
+/// ⋯: VIBES MODE, Schedules and Archive, when the header has no room for them.
+private struct HeaderOverflow: View {
+    @EnvironmentObject var board: Board
+    let vibes: Bool
+
+    var body: some View {
+        Menu {
+            Button(vibes ? "Turn Off Vibes Mode" : "Vibes Mode") {
+                if board.selected != nil { board.dismissOpenCard() }
+                board.toggleVibes()
+            }
+            let scheduled = board.schedules.filter(\.enabled).count
+            Button(scheduled == 0 ? "Schedules" : "Schedules (\(scheduled))") { board.showingSchedules = true }
+            Button(board.archive.isEmpty ? "Archive" : "Archive (\(board.archive.count))") { board.showingArchive = true }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 28, height: 28)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.edge))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("More: Vibes mode, Schedules, Archive")
     }
 }
 
@@ -270,18 +376,28 @@ private struct Skew: GeometryEffect {
 /// urgent first — what a hidden board would otherwise hide.
 private struct Tallies: View {
     @EnvironmentObject var board: Board
+    /// At the narrowest, only the most urgent dot, and how many more there are.
+    var mostUrgentOnly = false
+
+    private static let order: [(Activity, String)] = [(.needsInput, "Needs your answer"), (.needsReview, "Ready for review"), (.error, "Error"), (.running, "Claude running"), (.waiting, "Waiting on shells")]
 
     var body: some View {
+        let counts = Self.order.map { activity, label in (activity, label, board.cards.filter { $0.activity == activity }.count) }.filter { $0.2 > 0 }
+        let shown = mostUrgentOnly ? Array(counts.prefix(1)) : counts
+        let rest = counts.dropFirst(shown.count).reduce(0) { $0 + $1.2 }
         HStack(spacing: 12) {
-            ForEach([(Activity.needsInput, "Needs your answer"), (.needsReview, "Ready for review"), (.error, "Error"), (.running, "Claude running"), (.waiting, "Waiting on shells")], id: \.0) { activity, label in
-                let count = board.cards.filter { $0.activity == activity }.count
-                if count > 0, let tone = GlowTone(activity) {
+            ForEach(shown, id: \.0) { activity, label, count in
+                if let tone = GlowTone(activity) {
                     HStack(spacing: 6) {
                         Circle().fill(tone.mark).frame(width: 6, height: 6)
                         Text("\(count)").font(.mono(11, .medium)).foregroundStyle(Theme.muted)
                     }
                     .help(label)
                 }
+            }
+            if rest > 0 {
+                Text("+\(rest)").font(.mono(11, .medium)).foregroundStyle(Theme.muted)
+                    .help("\(rest) more cards working or waiting")
             }
         }
     }
