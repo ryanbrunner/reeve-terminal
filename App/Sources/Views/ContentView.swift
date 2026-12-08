@@ -22,7 +22,7 @@ struct ContentView: View {
                 if vibes { VibesTicker(options: board.vibesOptions) }
                 ZStack {
                     BoardView()
-                    if board.cards.isEmpty, board.composing == nil, board.vibes == nil {
+                    if board.cards.isEmpty, board.composing == nil, board.newCard == nil, board.vibes == nil {
                         EmptyState()
                     }
                 }
@@ -31,7 +31,7 @@ struct ContentView: View {
                 }
                 // Still there under the open card, so going back finds it
                 // scrolled where it was, but out of reach until then.
-                .accessibilityHidden(board.selected != nil)
+                .accessibilityHidden(board.selected != nil || board.newCard != nil)
             }
             .modifier(VibesStage(on: vibes, beat: board.shipBeat))
             if vibes { VibesLightsOver(beat: board.shipBeat) }
@@ -44,7 +44,17 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+                if board.newCard != nil {
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: Header.height).allowsHitTesting(false)
+                        NewCardPage(draft: Binding(get: { board.newCard ?? NewCardDraft(lane: board.lanes[0].id, stage: .backlog) },
+                                                   // Not brought back by a late write as it fades out.
+                                                   set: { if board.newCard != nil { board.newCard = $0 } }))
+                    }
+                    .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.15), value: board.newCard == nil)
             // Opacity only: the terminal's frame never animates, since every
             // size change resizes the PTY and makes `claude` redraw.
             .animation(.easeOut(duration: 0.15), value: board.selectedId)
@@ -107,7 +117,7 @@ private struct Header: View {
                 .help("Work that starts itself on a schedule")
             Button(board.archive.isEmpty ? "Archive" : "Archive \(board.archive.count)") { board.showingArchive = true }
                 .buttonStyle(SecondaryButtonStyle())
-            Button("New Card") { board.compose() }
+            Button("New Card") { board.writeNewCard() }
                 .buttonStyle(PrimaryButtonStyle())
         }
         // Clear of the traffic lights, which sit over the header.

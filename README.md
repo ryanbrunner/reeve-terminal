@@ -10,10 +10,21 @@ top left of the page, takes you back, with the session still running.
 Reeve doesn't talk to Claude itself, so the terminal is Claude Code at full
 feature parity. What Reeve adds is the board.
 
+- **Write a card on its own page.** ⌘N, or New Card in the header, opens the
+  new card page in the board's place: the name, a brief in Markdown (with
+  Goal, Context, Done when, Out of scope and Notes sections a click away, and
+  a preview), files for Claude to read first, the column it starts in, the
+  model and effort, the lane, the repo, and a card to wait on. The bottom bar
+  says what Create will do, and the page shows exactly what Claude is told
+  first: the name, then the brief, then the files as `@` mentions. ⌘↩
+  creates it; Create and Add Another keeps the page open with the same
+  settings; Esc puts it away, and the next ⌘N brings back what you'd
+  written. A card that waits on another goes in Backlog,
+  since it can't start until that one merges.
 - **Name a card where it goes.** Each of Backlog, Design, Planning and In Progress
-  has a New card field (⌘N opens the one in the top lane's Backlog). Type a
+  has a New card field (⌥⌘N opens the one in the top lane's Backlog). Type a
   name and press Return; the field stays open for the next one, and Esc puts
-  it away. The name is the card's title and the first thing Claude is told.
+  it away. Expand (⌘↩) takes what you typed, and where, to the new card page. The name is the card's title and the first thing Claude is told.
   Which column you name it in decides what happens:
   - **Backlog**: nothing. The card waits with no worktree and no session
     until you move it. Drag it to Design and it starts with `/design`; to
@@ -408,7 +419,8 @@ script/release fetch    # once Apple is done → build/release/Reeve.zip
 
 | | |
 |---|---|
-| ⌘N | New card, named in the top lane's Backlog |
+| ⌘N | New card page (a card put away unmade comes back) |
+| ⌥⌘N | New card, named in the top lane's Backlog |
 | ⇧⌘N | New swimlane |
 | ⌘K | Ask Reeve: the command bar above the board |
 | ⌘, | Settings: the repos new cards start in |

@@ -2145,3 +2145,29 @@ import Testing
         #expect(try API.decoder().decode(APICard.self, from: API.encoder().encode(api)).lastMessage == "Done. Ship it?")
     }
 }
+
+@Suite struct BriefTests {
+    @Test func aNameAloneIsTheName() {
+        #expect(Brief.prompt(title: " Fix login ", brief: "  ") == "Fix login")
+    }
+
+    @Test func theBriefFollowsTheName() {
+        #expect(Brief.prompt(title: "Fix login", brief: "## Goal\nIt works\n") == "Fix login\n\n## Goal\nIt works")
+    }
+
+    @Test func filesAreMentioned() {
+        #expect(Brief.prompt(title: "Fix login", brief: "", files: ["App/Login.swift", "/tmp/a.log"])
+            == "Fix login\n\nReferences:\n@App/Login.swift\n@/tmp/a.log")
+    }
+
+    @Test func mentionsAreRelativeInsideTheRepo() {
+        #expect(Brief.mention("/code/app/Sources/A.swift", in: "/code/app") == "Sources/A.swift")
+        #expect(Brief.mention("/code/app/Sources/A.swift", in: "/code/app/") == "Sources/A.swift")
+        #expect(Brief.mention("/code/apple/A.swift", in: "/code/app") == "/code/apple/A.swift")
+    }
+
+    @Test func sectionsGoAtTheEnd() {
+        #expect(Brief.adding("Goal", to: "") == "## Goal\n")
+        #expect(Brief.adding("Context", to: "## Goal\nIt works\n\n") == "## Goal\nIt works\n\n## Context\n")
+    }
+}

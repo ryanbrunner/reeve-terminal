@@ -771,7 +771,7 @@ enum Smoke {
         // Pick the repo just added: what its item in the field's menu does.
         board.pickedRepoId = repo.id
         await picture("1-new-card", window)
-        check(board.composing == NewCardSpot(lane: board.lanes[0].id, stage: .backlog), "⌘N opens the new card field in the first lane's Backlog")
+        check(board.composing == NewCardSpot(lane: board.lanes[0].id, stage: .backlog), "⌥⌘N opens the new card field in the first lane's Backlog")
 
         // Typed into the field: key events handed to the app, which sends
         // them through its key monitors to whatever has focus, as it would a person's.
@@ -796,6 +796,70 @@ enum Smoke {
         await picture("1b-typed", window)
         post(53, "\u{1b}")
         check(await wait("the field to close", seconds: 3, until: { board.composing == nil }), "Esc puts the field away")
+
+        // The new card page: the field's Expand carries the name there, and a
+        // card written on it has its brief, its files and what it waits on.
+        board.compose(in: .planning)
+        board.writeNewCard(in: .planning, lane: board.lanes[0].id, name: "Paged card")
+        check(board.composing == nil && board.newCard?.name == "Paged card" && board.newCard?.stage == .planning, "Expand opens the new card page with the name and column")
+        board.newCard?.brief = "## Goal\nThe page makes cards\n\n## Done when\n- It does"
+        board.newCard?.files = [repo.path + "/README.md"]
+        await picture("1c-new-card-page", window)
+        if let typed { board.newCard?.waitOn = typed.id }
+        await picture("1d-new-card-waiting", window)
+        let pagedBefore = Set(board.cards.map(\.id))
+        board.create(name: "Paged card", brief: "## Goal\nThe page makes cards", files: ["README.md"], in: NewCardSpot(lane: board.lanes[0].id, stage: .planning),
+                     cwd: repo.path, waitingOn: typed?.id)
+        let pagedOk = await wait("the paged card", seconds: 5, until: { board.cards.contains { !pagedBefore.contains($0.id) } })
+        let paged = board.cards.first { !pagedBefore.contains($0.id) }
+        check(pagedOk && paged?.queued == true && paged?.stage == .backlog && paged?.dependsOnId == typed?.id,
+              "a card that waits on another goes in Backlog, waiting, whatever column was picked")
+        check(paged?.brief == "Paged card\n\n## Goal\nThe page makes cards\n\nReferences:\n@README.md", "its brief is the name, the brief and its files")
+        post(53, "\u{1b}")
+        check(await wait("the page to close", seconds: 3, until: { board.newCard == nil }), "Esc puts the new card page away")
+
+        // Put away unmade, it comes back; typed into, its own keys work.
+        board.writeNewCard()
+        check(board.newCard?.name == "Paged card" && board.newCard?.brief.hasPrefix("## Goal") == true && board.newCard?.files.count == 1,
+              "⌘N brings back the card put away unmade")
+        func focusBrief() async {
+            try? await Task.sleep(for: .milliseconds(500))
+            func editors(_ view: NSView?) -> [NSTextView] {
+                guard let view else { return [] }
+                return ((view as? NSTextView).map { [$0] } ?? []) + view.subviews.flatMap(editors)
+            }
+            if let window, let editor = editors(window.contentView).first(where: { $0.isEditable && $0.string.contains("The page makes cards") }) {
+                window.makeFirstResponder(editor)
+            } else {
+                log("no brief editor to type into")
+            }
+        }
+        await focusBrief()
+        post(53, "\u{1b}")
+        check(await wait("the page to close", seconds: 3, until: { board.newCard == nil }), "Esc in the brief puts the page away")
+        board.writeNewCard()
+        board.newCard?.waitOn = nil
+        board.newCard?.stage = .backlog
+        await focusBrief()
+        let madeBefore = Set(board.cards.map(\.id))
+        // As the window takes a key equivalent: the smoke window isn't key,
+        // so a posted ⌘↩ never reaches the shortcuts.
+        if let window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                      charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+            check(window.performKeyEquivalent(with: event), "the page takes ⌘↩")
+        }
+        let madeOk = await wait("the page's card", seconds: 5, until: { board.cards.contains { !madeBefore.contains($0.id) } })
+        let made = board.cards.first { !madeBefore.contains($0.id) }
+        check(madeOk && made?.stage == .backlog && made?.brief == "Paged card\n\n## Goal\nThe page makes cards\n\n## Done when\n- It does\n\nReferences:\n@README.md",
+              "⌘↩ on the page makes the card, with its brief and files")
+        try? await Task.sleep(for: .seconds(1))
+        check(board.newCard == nil, "making the card puts the page away, for good")
+        board.writeNewCard()
+        check(board.newCard?.isBlank == true, "and the next ⌘N starts afresh")
+        board.newCard = nil
+        if let made { board.close(made.id) }
+        if let paged { board.close(paged.id) }
         if let typed { board.close(typed.id) }
 
         // What Return in the field does, from here on directly.

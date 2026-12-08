@@ -126,7 +126,7 @@ private struct PlanBlocks: View, Equatable {
 
 /// A block of the plan with its inline Markdown already styled, once as the
 /// plan is read rather than on every redraw.
-private struct StyledBlock {
+struct StyledBlock {
     let located: MarkdownBlock.Located
     /// The text of a heading, paragraph, item or quote; each cell of a table,
     /// by row; nothing for code or a rule.
@@ -261,7 +261,7 @@ private struct BlockRow: View {
 }
 
 /// One Markdown block, in the board's type.
-private struct BlockView: View {
+struct BlockView: View {
     let block: StyledBlock
 
     var body: some View {
