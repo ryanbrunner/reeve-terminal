@@ -93,6 +93,9 @@ final class Preview: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         // The default store, so a sign-in to the app under review lasts.
         config.websiteDataStore = .default()
+        // Pass as the Safari this WebKit ships with: a bare WKWebView's agent
+        // names no browser, and sites like claude.ai turn it away as unsupported.
+        config.applicationNameForUserAgent = Self.safariAgent
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -109,6 +112,14 @@ final class Preview: NSObject, ObservableObject {
             },
         ]
     }
+
+    /// What Safari adds to WebKit's agent: `Version/18.6 Safari/605.1.15`,
+    /// with the version of the Safari installed alongside this WebKit.
+    private static let safariAgent: String = {
+        let safari = Bundle(path: "/Applications/Safari.app")
+        let version = safari?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "18.0"
+        return "Version/\(version) Safari/605.1.15"
+    }()
 
     var isRunning: Bool { process?.isRunning == true }
 
