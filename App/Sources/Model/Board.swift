@@ -34,8 +34,16 @@ final class Board: ObservableObject {
     @Published var pickedRepoId: UUID? {
         didSet { Preferences.store.set(pickedRepoId?.uuidString, forKey: "newCardRepo") }
     }
-    /// The open card, in place of the board, if any.
-    @Published var selectedId: UUID?
+    /// The open card, in place of the board, if any. Opening one puts the
+    /// new card page away.
+    @Published var selectedId: UUID? {
+        didSet {
+            if selectedId != nil {
+                newCard = nil
+                composing = nil
+            }
+        }
+    }
     /// The card just gone back from, ringed on the board for a moment so
     /// going back lands where you left.
     @Published private(set) var cameBackFrom: UUID?
@@ -72,6 +80,14 @@ final class Board: ObservableObject {
     @Published private(set) var changeTicks: [UUID: Int] = [:]
     /// Where a new card is being named, inline on the board. Nil when none is.
     @Published var composing: NewCardSpot?
+    /// The new card page, in place of the board, while a card is written
+    /// there. Nil when it is put away.
+    /// A card written there and put away unmade is kept, and the next ⌘N
+    /// brings it back.
+    @Published var newCard: NewCardDraft? {
+        didSet { if newCard == nil, let oldValue, !oldValue.isBlank { unsentCard = oldValue } }
+    }
+    private var unsentCard: NewCardDraft?
     @Published private(set) var environment: ShellEnvironment?
     /// The person's Claude usage, from the cards' status lines: what the
     /// header's meter shows.
@@ -301,14 +317,21 @@ final class Board: ObservableObject {
     /// waits, in Planning it plans and in In Progress it builds, with its
     /// name as its first prompt. The board stays in front. When git can't
     /// make a worktree, asks whether to work in the folder instead.
-    func create(name: String, in spot: NewCardSpot, cwd: String, model: String? = nil, effort: String? = nil) {
+    ///
+    /// From the new card page it has a brief and files too, which follow the
+    /// name in its first prompt. One that waits on another card goes in
+    /// Backlog, whatever column was picked, since it can't start yet.
+    func create(name: String, brief: String = "", files: [String] = [], in spot: NewCardSpot, cwd: String,
+                model: String? = nil, effort: String? = nil, waitingOn: UUID? = nil) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        let mode = Card.launch(movingTo: spot.stage)
+        let waitingOn = waitingOn.flatMap { card($0)?.id }
+        let mode = waitingOn == nil ? Card.launch(movingTo: spot.stage) : nil
+        let prompt = Brief.prompt(title: name, brief: brief, files: files)
         Task {
             await withWorktreeFallback { inFolder in
-                _ = try await self.createCard(cwd: cwd, title: name, prompt: name, mode: mode, model: model, effort: effort,
-                                              lane: spot.lane, open: false, inFolder: inFolder)
+                _ = try await self.createCard(cwd: cwd, title: name, prompt: prompt, mode: mode, model: model, effort: effort,
+                                              lane: spot.lane, open: false, inFolder: inFolder, waitingOn: waitingOn)
             }
         }
     }
@@ -331,8 +354,35 @@ final class Board: ObservableObject {
         }
     }
 
+    /// Opens the new card page, starting where `spot` says and on `name`. In
+    /// VIBES MODE, whose board is its own, the field opens instead.
+    /// With nothing said, it is the page as it was left: open, or the card
+    /// put away unmade.
+    func writeNewCard(in stage: Stage = .backlog, lane: UUID? = nil, name: String = "") {
+        if vibes != nil { return compose(in: stage, lane: lane) }
+        if selectedId != nil { dismissOpenCard() }
+        composing = nil
+        let asIs = lane == nil && name.isEmpty
+        if asIs, newCard != nil { return }
+        if asIs, let unsent = unsentCard, lanes.contains(where: { $0.id == unsent.lane }) {
+            newCard = unsent
+        } else {
+            let lane = lanes.contains { $0.id == lane } ? lane! : lanes[0].id
+            newCard = NewCardDraft(name: name, lane: lane, stage: stage)
+        }
+        unsentCard = nil
+    }
+
+    /// The card on the page was made: nothing to keep.
+    func madeNewCard() {
+        newCard = nil
+        unsentCard = nil
+    }
+
     /// Opens the new card field in `spot`, over whatever the board shows.
     func compose(in stage: Stage = .backlog, lane: UUID? = nil) {
+        // The page is in front; the field would only be typed into unseen.
+        guard newCard == nil else { return }
         if selectedId != nil { dismissOpenCard() }
         composing = NewCardSpot(lane: lane ?? lanes[0].id, stage: stage)
     }
@@ -381,7 +431,7 @@ final class Board: ObservableObject {
     @discardableResult
     func createCard(cwd: String, title: String, prompt: String?, mode: StartMode?, model: String?, effort: String?,
                     vibes: Bool = false, lane: UUID? = nil, open: Bool, inFolder: Bool, scheduleId: UUID? = nil,
-                    madeBy: UUID? = nil, proposed: Bool = false) async throws -> Card {
+                    madeBy: UUID? = nil, proposed: Bool = false, waitingOn: UUID? = nil) async throws -> Card {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var card = Card(title: title, cwd: cwd, stage: .backlog)
         card.vibes = vibes ? true : nil
@@ -391,6 +441,8 @@ final class Board: ObservableObject {
         card.effort = effort
         card.madeBy = madeBy
         card.proposed = proposed && mode == nil ? true : nil
+        // Waiting from the start, so nothing starts it in between.
+        card.dependsOnId = waitingOn.flatMap { self.card($0)?.id }
         guard let mode else {
             card.queued = true
             let prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

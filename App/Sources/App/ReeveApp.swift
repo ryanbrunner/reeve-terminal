@@ -64,8 +64,10 @@ struct BoardCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Card") { board.compose() }
+            Button("New Card") { board.writeNewCard() }
                 .keyboardShortcut("n")
+            Button("Quick New Card") { board.compose() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
             Button("New Swimlane…") { LaneName.ask(renaming: nil, board: board) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(board.vibes != nil)

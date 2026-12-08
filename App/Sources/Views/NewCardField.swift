@@ -10,7 +10,9 @@ struct NewCardSpot: Equatable {
     /// The columns a card can be made in, and what each does with it.
     static let stages: [Stage] = [.backlog, .design, .planning, .inProgress]
 
-    var hint: String {
+    var hint: String { Self.hint(stage) }
+
+    static func hint(_ stage: Stage) -> String {
         switch stage {
         case .design: "Claude designs it first, with /design"
         case .planning: "Claude plans it first"
@@ -23,7 +25,8 @@ struct NewCardSpot: Equatable {
 /// A new card, named where it goes. The name is its title and what Claude is
 /// first told. Return makes it and leaves the field open for the next one;
 /// Esc, or Return with nothing typed, puts the field away. The repo, model
-/// and effort are the last card's unless changed here.
+/// and effort are the last card's unless changed here. Expand (⌘↩) takes
+/// what's typed to the new card page, to write it a brief.
 struct NewCardField: View {
     @EnvironmentObject var board: Board
     let spot: NewCardSpot
@@ -52,6 +55,17 @@ struct NewCardField: View {
                 repoMenu
                 optionsMenu
                 Spacer(minLength: 0)
+                // VIBES MODE's board is its own, with no page to go to.
+                if board.vibes == nil {
+                    Button(action: expand) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.sky300)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Write a brief on the new card page (⌘↩)")
+                    .accessibilityLabel("Expand")
+                }
                 Button {
                     board.composing = nil
                 } label: {
@@ -135,6 +149,10 @@ struct NewCardField: View {
         board.create(name: typed, in: spot, cwd: repo.path, model: model.isEmpty ? nil : model, effort: effort.isEmpty ? nil : effort)
         name = ""
         focused = true
+    }
+
+    private func expand() {
+        board.writeNewCard(in: spot.stage, lane: spot.lane, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private func addRepo() {

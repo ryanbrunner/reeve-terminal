@@ -439,7 +439,7 @@ struct EmptyState: View {
             Text("No cards yet")
                 .font(.geist(14, .medium))
                 .foregroundStyle(Theme.muted)
-            Button("New card") { board.compose() }
+            Button("New card") { board.writeNewCard() }
                 .buttonStyle(PrimaryButtonStyle())
             Text("Name a card in Backlog to keep it for later, in Design to have Claude design it with /design, in Planning to have Claude plan it, or in In Progress to have Claude start on it. It finds its own column as the work moves on.")
                 .font(.geist(12))
